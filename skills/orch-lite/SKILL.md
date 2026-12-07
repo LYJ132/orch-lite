@@ -7,7 +7,7 @@ description: "Lightweight orchestration skill for coding sessions. Routes every 
 
 <SUBAGENT-STOP>Dispatched child? Your handbook is the orch-lite-executor skill - read that instead.</SUBAGENT-STOP>
 
-**Runtime entry point.** Read "When to enable" + the 5 invariants mind-map, then jump to references as needed. Process/history docs live outside the skill (`PROGRAMS/docs/lo-meta/`).
+**Runtime entry point.** Read "When to enable" + the 5 invariants mind-map, this file is self-contained. Process/history docs live outside the skill (`PROGRAMS/docs/lo-meta/`).
 
 ---
 
@@ -109,7 +109,7 @@ Every dispatch prompt has exactly four parts, in order:
    **`feature_id` is the one key**: it names the branch `feature/<feature_id>`, the worktree `.worktrees/<feature_id>/`, and the commit author — one string, one meaning (slug rule: `^[a-z0-9][a-z0-9._-]*$`). The Agent tool's `description` is free-form: it describes the task for the human, it is not an internal identifier.
    **`worktree` (optional)**: present — and equal to `.worktrees/<feature_id>`, directory already created — for every dispatched **write** task. Absent → the task is read-only and reads the project directly (no worktree, no branch, no commit).
    There is **no `role` field** (the dispatch tool — Agent vs Explore — IS the role) and **no `reuses` field** (reuse is `git log feature/<fid>`).
-4. **Context pointers — at most 3 lines**, and only file-unreachable facts (decisions, constraints, paths that exist nowhere on disk). Secrets are read-never-print: never inline a secret in a dispatch. Never re-paste process text — the child pulls everything file-reachable from SKILL.md / references / git log.
+4. **Context pointers — at most 3 lines**, and only file-unreachable facts (decisions, constraints, paths that exist nowhere on disk). Secrets are read-never-print: never inline a secret in a dispatch. Never re-paste process text — the child pulls everything file-reachable from the two SKILL.md files / git log.
 
 <EXTREMELY-IMPORTANT>
 **Reuse-first composition (MUST):**
@@ -160,7 +160,7 @@ Within the same session, prefer resuming a returned agent (the dispatch result c
 1. `worktree merge --feature-id <fid>` (pre-check: clean → merge; conflicts → report + ask user)
 2. Branch survives (never deleted)
 
-**Child side**: after receiving a dispatch, the child follows its own skill, [orch-lite-executor](../orch-lite-executor/SKILL.md) — standard flow, commit discipline, reporting format (the process boilerplate lives there, not in 02-protocol §5).
+**Child side**: after receiving a dispatch, the child follows its own skill, [orch-lite-executor](../orch-lite-executor/SKILL.md) — standard flow, commit discipline, reporting format (the process boilerplate lives there).
 
 ---
 
@@ -189,6 +189,53 @@ built-in pre-check: git merge-tree
 ```
 Integration conflicts are surfaced here and decided by the user — no agent-to-agent file-occupancy negotiation.
 
+### Root layout and gitignore
+```
+project root/          ← primary working tree: main agent only (integration merges)
+├── .worktrees/
+│   └── <feature_id>/  # e.g. .worktrees/login-api-fix/ on feature/login-api-fix
+└── (project business code...)
+```
+Nothing else is created. A legacy `.orch-lite/` directory (pre-1.3.0) is ignored, never migrated — the work it recorded lives in git history.
+
+`repo` appends only the missing `.gitignore` rules (existing content is never overwritten): `.worktrees/`, `.env*`, `*.pem`, `*.p12`, `id_rsa*`, `id_ed25519*`. Its root decisions:
+
+| Situation | `repo` does |
+|---|---|
+| an existing repository | reuses it (main working tree as the root); never creates a nested repo |
+| a new project directory (files, no repo above, no child repos) | initializes, appends the missing rules, commits all existing files as the baseline (`git add -A`; the safety net keeps secrets out) |
+| a directory holding child repositories | refuses — a workspace is not a project |
+| an empty directory | refuses — not unambiguously a project root |
+| a repository without any commit | reports — a worktree needs a valid commit on the base branch |
+
+**A worktree holds the committed tree only**: uncommitted files do not exist inside it, so `worktree create` reports the uncommitted paths in the primary tree.
+
+---
+
+## Communication Model
+
+**Star by default** — a child talks to the main agent only. Child-to-child is on-demand and point-to-point, read-only; products move through git (A commits on `feature/<fid>`, B reads `git log`/`git diff` on that branch — no messages, no state file). Worktree isolation prevents concurrent same-file edits, so there is no child-to-child boundary negotiation; the only conflict surface is integration.
+
+| Scenario | Path | Method |
+|---|---|---|
+| User→main | direct | natural language |
+| Main→child | direct | dispatch package |
+| Child→main (report/help) | direct | structured text: `DONE <fid>` / `STUCK <fid>` / structured failure |
+| Child→child (product handoff) | git | committed on `feature/<fid>`, read from the branch history |
+| Child→child (info query) | point-to-point | read-only only |
+| Main→worktrees | CLI | `worktree create` (T1) / `remove` (T2) / `merge` (integration) |
+
+**Forbidden**: child→child task dispatch (must go through main); a child committing on main.
+
+Integration conflicts: `worktree merge --feature-id` pre-check reports the files and asks the user (abort by default, or `--no-commit` for manual resolution) —
+```
+CONFLICT from=main feature_id=login-api-fix files=["src/auth/login.py"] stage=pre-merge decision_needed=user
+```
+A dependent task is ordered in the orchestration declaration, stated in each dispatch's context pointers at dispatch time:
+```
+HANDOFF_PLAN from=main to=login-api-fix,regression-tests artifact="After the login API fix, the task at feature/regression-tests runs the tests"
+```
+
 ---
 
 ## CLI Quick Reference (`scripts/orch-lite`)
@@ -207,15 +254,6 @@ CLI groups: `worktree` / `repo` / `doctor` — requires **Python >= 3.9** for th
 All commands operate on the **git repository root** of the current directory (not the current directory itself) — calling the CLI from a repository subdirectory still creates/queries/removes worktrees at the right place. A worktree command that cannot resolve the repository fails with an explicit error; it never guesses a location.
 
 Full parameters: `./scripts/orch-lite <group> --help`.
-
----
-
-## Reference Index (read when)
-
-| File | When to consult |
-|---|---|
-| [02-protocol.md](references/02-protocol.md) | Communication views — topology, message types, path selection; dispatch format pointer |
-| [03-state.md](references/03-state.md) | State view — root structure, worktree model mechanics, merge flow, gitignore |
 
 ---
 

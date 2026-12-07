@@ -96,11 +96,9 @@ the report is `DONE <feature_id>` (or `STUCK <feature_id>`) + summary
 
 ---
 
-## Reference Index (read when)
+## Pointers (read when)
 
-| File | When |
-|---|---|
-| [02-protocol.md §4](../../references/02-protocol.md) | The dispatch package field table — decode what you received |
-| [03-state.md](../../references/03-state.md) | Full CLI parameters (worktree/doctor) — you may run read-only CLI to inspect state |
+- **Dispatch package fields** (decode what you received): the "Dispatch Package (MUST template)" section of [skills/orch-lite/SKILL.md](../orch-lite/SKILL.md). The gate constants live in `hooks/dispatch-validate.py`.
+- **CLI**: full parameters via `./scripts/orch-lite <group> --help`; you may run read-only CLI (`worktree list`, `doctor`) to inspect state.
 
 Maintainer-facing docs: [docs/maintenance.md](../../docs/maintenance.md).

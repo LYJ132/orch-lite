@@ -1048,9 +1048,9 @@ case_no_deleted_mechanism_refs() {
   #   * `reuses` -- SKILL.md states "no `reuses` field" as active protocol, and
   #     uses the plain English verb ("the child reuses conclusions"; "reuses an
   #     existing .worktrees/<fid>/") for the idempotent worktree create.
-  #   * `.orch-lite/`, "state file", "memory" -- references/03-state.md and
+  #   * `.orch-lite/`, "state file", "memory" -- SKILL.md
   #     SKILL.md assert their absence in the present tense ("is never created").
-  #   * bare `index` -- an ordinary English word ("Reference Index", "indexed").
+  #   * bare `index` -- an ordinary English word ("indexed").
   #     Only the deleted CLI group and the deleted file names are pinned.
   # If a NEW dated-history doc is added later, add it to DATED_HISTORY here
   # rather than weakening a pattern.
@@ -1063,7 +1063,6 @@ ARTIFACTS = sorted(
     (
         set(glob.glob("docs/*.md"))
         | set(glob.glob(".claude-plugin/*.json"))
-        | set(glob.glob("references/*.md"))
         | set(glob.glob("skills/*/SKILL.md"))
         | {"README.md", ".codex-plugin/plugin.json"}
     )
@@ -1088,6 +1087,9 @@ DEAD = {
     "SubagentStart hook": r"SubagentStart",
     "doctor --compare-dir check": r"--compare-dir",
     "deleted reference 01-judgment.md": r"01-judgment",
+    "deleted reference 02-protocol.md": r"02-protocol",
+    "deleted reference 03-state.md": r"03-state",
+    "deleted references/ directory": r"references/",
 }
 
 hits = []
