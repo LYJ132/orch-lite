@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Removed
+- **The top-level `references/` directory** (`references/02-protocol.md`,
+  `references/03-state.md`) is deleted; the two `SKILL.md` files are now the
+  only runtime-injected documents, and nothing links to the directory any
+  more. What was folded into `skills/orch-lite/SKILL.md`: the communication
+  model (star topology, path table, `CONFLICT` and `HANDOFF_PLAN` lines), the
+  root layout, the `.gitignore` rules and the `repo` root-decision table.
+  What was dropped as already stated there or in the executor skill: the
+  dispatch-package field pointer (a cross-reference, not content), the §4/§5
+  "moved to" notes, and the prose restatements of the worktree model, merge
+  flow and CLI table. The DRIFT test now pins the three deleted reference
+  names and the `references/` path in user-facing artifacts.
+
 ## 1.3.4 (2026-11-23)
 
 ### Changed
