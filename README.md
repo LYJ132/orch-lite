@@ -103,28 +103,59 @@ The main conversation is for requirements, ideas, questions, decisions, and revi
 
 ## Quick Start
 
-### ZCode
+Orch-lite installs as two skills and two hooks — nothing else. Instead of a per-platform install table that goes stale the moment a vendor renames an event, the method below is a procedure your host's own agent can follow: it reads your host's hook documentation, adapts the wiring, and verifies it. On a new platform, paste the prompt from "Hand This to Your Agent" and let it work.
 
-Open **Settings → Plugins → Personal**, click **Create → Add marketplace**, enter `LYJ132/orch-lite` as the GitHub repo source, and click **Create**. Refresh the marketplace, then click **Install** on the Orch-lite plugin card.
+### What the Plugin Needs
 
-### Codex
+- One hook slot that fires at **session start** and injects the protocol into context.
+- One hook slot that fires **before a sub-agent dispatch** and validates the dispatch package.
+- Both call **one entry command**: `bin/orch-lite session-start` and `bin/orch-lite pre-tool-use` (or `bin/orch-lite.cmd` when the host's shell cannot run sh). The entry point finds the interpreter itself and fails open, so the only thing to adapt is the manifest wiring.
 
-Add the marketplace and install from CLI:
+### Questions to Answer About Your Host
 
-```bash
-codex plugin marketplace add LYJ132/orch-lite
-codex plugin add orch-lite
+Answer these from the host's own plugin/hook docs — not from a table:
+
+1. Where does a plugin manifest live, and what is it called?
+2. What are the hook event names, and what casing do they use?
+3. Is the hook command run through a shell, and which shell on this OS?
+4. Does the host expand a plugin-root variable? If not, use an absolute path.
+5. Is there a separate per-OS command field? If so, never rely on it alone.
+6. What is the dispatch/child-agent tool name that the pre-dispatch matcher must match on this host?
+7. Does the host require trusting or approving the hook config after an edit?
+8. Is the hook output contract the same: exit 2 blocks the tool with the stderr reason, and `hookSpecificOutput.additionalContext` injects text?
+
+### Decision Rules
+
+- The host runs hooks through a sh-compatible shell → wire `sh <plugin-root>/bin/orch-lite <subcommand>`.
+- The host runs PowerShell or cmd → use `bin/orch-lite.cmd`.
+- The host has a process/argv mode that skips the shell → prefer it, passing the script path as argv.
+- The host has no hook runner at all → install the skill alone, and state plainly which guarantee is lost: dispatch gating and automatic injection degrade to model-layer discipline, not enforced constraints.
+- After editing hook config, always re-trust/reload it — otherwise the host skips the hooks silently.
+
+### Hand This to Your Agent
+
+```text
+Install the Orch-lite plugin (github.com/LYJ132/orch-lite) on this host. You
+know this host better than any list can: read its own plugin and hook
+documentation and answer for it — manifest location and name; hook event names
+and their casing; which shell (if any) runs hook commands on this OS; whether a
+plugin-root variable is expanded; whether per-OS command fields exist; the tool
+name that dispatches a child agent; whether hook config must be re-trusted
+after an edit; whether exit 2 blocks a tool and hookSpecificOutput.additionalContext
+injects context. Then wire exactly two hooks to one entry command,
+<root>/bin/orch-lite, with the subcommands session-start and pre-tool-use
+(matching the dispatch tool name), re-trust the config, and run the self-check:
+a new session must show the orch-lite protocol text injected, and a
+deliberately malformed dispatch package must be rejected. Report which checks
+passed and where this host logs hook failures.
 ```
 
-Or open Codex and run `/plugins` to browse and install. After installation, run `/hooks` to review and trust the bundled hooks.
+### Self-Check
 
-> Plugin version 1.3.2+ bundles the Codex hooks (`sessionStart`, `preToolUse`). See [docs/codex-setup.md](docs/codex-setup.md) for enabling multi-agent v2 and trusting the hooks.
+- In a **new session**, dispatch something trivial and confirm the protocol text was actually injected; then ask for a deliberately malformed dispatch package and confirm it is rejected.
+- No sign the hooks ever ran → the wiring is **inactive**: wrong event name or casing, or the config was never trusted or loaded. The host logged a hook failure → the wiring is **broken**: read the host's hook/debug log for the command's stderr and exit code — usually a shell or path problem, not the plugin's.
 
-> **Codex support is experimental.** What works: sessionStart context injection and native multi-agent v2 dispatch. What does not work yet: `preToolUse` never fires for subagent dispatches on Codex, so the dispatch-package gate has no hook enforcement on that path; and inter-agent message payloads are encrypted and unreadable by the model, so `acceptance_criteria` and handbook instructions inside a dispatch do not reach children — acceptance verification therefore moves to parent-side post-hoc checks. Both limitations need upstream platform fixes. Details: [docs/codex-setup.md](docs/codex-setup.md).
-
-### Claude Code
-
-The repo ships Claude Code plugin manifests from the start (`.claude-plugin/plugin.json` + `marketplace.json`, tracking the mainline version 1.3.2), so plugin install and skill loading are expected to work. Whether the bundled hooks load and work on Claude Code is unverified: they may load and work as-is, or they may not — no testing has been done yet; verification is pending.
+One worked example ships in this repo: `.qoder-plugin/` shows what the two pointer files — manifest plus hook wiring — look like for one host. The repo carries manifests for more than one host; read the closest one and adapt it rather than pasting blindly.
 
 ---
 
@@ -387,28 +418,56 @@ Agent 可以花几分钟运行测试、调试，而不必占住整个交互循�
 
 ## 快速开始
 
-### ZCode
+Orch-lite 的安装只涉及两个 Skill 与两个 Hook，没有别的。这里不提供按平台罗列的安装表——厂商一改事件名，表格就会过期。下面是一套你的宿主的 Agent 自己能执行的方法：让它阅读所在宿主的 hook 文档，自行完成接线并验证。换到新平台时，把"把这段提示交给你的 Agent"中的内容粘贴给它即可。
 
-打开 **设置 → 插件 → 个人**，点击 **Create → Add marketplace**，输入 GitHub 仓库 `LYJ132/orch-lite` 作为来源，点击 **Create**。刷新 marketplace 后，在 Orch-lite 插件卡片上点击 **Install**。
+### 插件需要宿主提供什么
 
-### Codex
+- 一个在**会话开始时**触发的 hook 槽位，把协议注入上下文。
+- 一个在**子 Agent 派发之前**触发的 hook 槽位，校验派发包。
+- 两者都调用**同一个入口命令**：`bin/orch-lite session-start` 与 `bin/orch-lite pre-tool-use`（宿主 shell 无法运行 sh 时使用 `bin/orch-lite.cmd`）。入口会自行寻找解释器、内部出错时 fail-open，需要适配的只有清单接线。
 
-从 CLI 添加 marketplace 并安装：
+### 需要回答的宿主问题
 
-```bash
-codex plugin marketplace add LYJ132/orch-lite
-codex plugin add orch-lite
+从宿主自己的插件/hook 文档里找答案，而不是从表格里：
+
+1. 插件清单放在哪里、叫什么名字？
+2. hook 事件名是什么、大小写风格如何？
+3. hook 命令是否经由 shell 执行？在这个操作系统上是哪个 shell？
+4. 宿主是否展开插件根目录变量？不展开就改用绝对路径。
+5. 是否存在单独的按操作系统区分的命令字段？如果有，绝不能只依赖它。
+6. 本宿主上派发子 Agent 的工具名是什么——pre-dispatch 的 matcher 必须匹配它？
+7. 修改 hook 配置后，宿主是否需要重新信任或重载？
+8. hook 输出契约是否相同：exit 2 阻断工具并回传 stderr 原因，`hookSpecificOutput.additionalContext` 注入上下文？
+
+### 决策规则
+
+- 宿主经由 sh 兼容 shell 执行 hook → 接成 `sh <插件根目录>/bin/orch-lite <子命令>`。
+- 宿主运行 PowerShell 或 cmd → 使用 `bin/orch-lite.cmd`。
+- 宿主有不经过 shell 的进程/argv 模式 → 优先使用它，把脚本路径作为 argv 传入。
+- 宿主完全没有 hook 运行器 → 只安装 Skill，并明确说出失去的保证：派发包门禁与自动注入退化为模型层自律，不再是强制约束。
+- 任何 hook 配置修改后，务必重新信任/重载，否则宿主会静默跳过 hook。
+
+### 把这段提示交给你的 Agent
+
+```text
+请在本宿主安装 Orch-lite 插件（github.com/LYJ132/orch-lite）。你比任何平台列表
+都更了解你所运行的宿主：阅读本宿主的插件与 hook 文档，并回答——插件清单的位置
+与名称；hook 事件名及其大小写；hook 命令在本系统经由哪个 shell（若有）执行；
+是否展开插件根目录变量；是否存在按操作系统区分的命令字段；派发子 Agent 所用的
+工具名；hook 配置修改后是否需要重新信任；exit 2 是否阻断工具、
+hookSpecificOutput.additionalContext 是否注入上下文。然后把恰好两个 hook 接到
+同一个入口命令 <root>/bin/orch-lite，子命令分别为 session-start 与
+pre-tool-use（matcher 匹配本宿主的派发工具名），重新信任配置，并完成自检：新
+会话必须出现被注入的 orch-lite 协议文本，一个故意构造错误的派发包必须被拒绝。
+报告各项结果，并说明本宿主的 hook 失败记录在哪里查看。
 ```
 
-或打开 Codex 运行 `/plugins` 浏览安装。安装后运行 `/hooks` 审核并信任内置 hooks。
+### 自检
 
-> 插件版本 1.3.2+ 内置了 Codex hooks（`sessionStart`、`preToolUse`）。启用 multi-agent v2 与信任 hooks 见 [docs/codex-setup.md](docs/codex-setup.md)。
+- 在**新会话**里派发一个简单任务，确认协议文本确实被注入；再故意派发一个格式错误的派发包，确认它被拒绝。
+- 完全看不到 hook 运行过的痕迹 → 接线**未生效**：事件名或大小写不对，或配置从未被信任/加载。宿主记录了 hook 失败 → 接线**已损坏**：去宿主的 hook/调试日志里查命令的 stderr 与退出码——通常是 shell 或路径问题，而不是插件本身。
 
-> **Codex 支持目前是实验性的。** 已可用的部分：sessionStart 上下文注入；原生 multi-agent v2 派发。尚不可用的部分：`preToolUse` 在 Codex 上不会对子 agent 派发触发，因此派发包门禁在该路径上没有 hook 强制；且 agent 间消息载荷是加密的、模型无法读取，派发中的 `acceptance_criteria` 与 handbook 指令不会到达子 agent——验收核验因此改为父侧事后检查。这两项限制都需要上游平台修复。详见 [docs/codex-setup.md](docs/codex-setup.md)。
-
-### Claude Code
-
-仓库从最初就带有 Claude Code 插件清单（`.claude-plugin/plugin.json` + `marketplace.json`，版本随主线为 1.3.2），因此插件安装与 skill 加载预期可用。内置 hooks 在 Claude Code 上能否加载并生效尚未验证：可能原样可用，也可能不可用——目前尚未做任何测试，验证待完成。
+本仓库里有一份完整示例：`.qoder-plugin/` 展示了其中一个宿主的两个指针文件（清单与 hook 接线）的样子。仓库为不止一个宿主提供清单；请读出最接近的那份再适配，而不是盲目照抄。
 
 ---
 

@@ -82,8 +82,8 @@ The orch-lite plugin ships two hooks that Codex discovers automatically from the
 
 | Hook | Purpose |
 |---|---|
-| `sessionStart` | Runs `session-init.py`: injects the orch-lite routing instructions and state summary at session start |
-| `preToolUse` | Matches `spawn_agent\|Agent\|Task`, runs `dispatch-validate.py` to validate sub-agent dispatch packages |
+| `SessionStart` | Runs `session-init.py`: injects the orch-lite routing instructions and state summary at session start |
+| `PreToolUse` | Matches `spawn_agent\|Agent\|Task`, runs `dispatch-validate.py` to validate sub-agent dispatch packages (it fires on every dispatch of those tools; there is no separate "subagent dispatch" event to wire) |
 
 After correct setup, `~/.codex/config.toml` contains (hashes below are for plugin 1.2.1; if your version differs, re-trust via `/hooks` instead of copying these):
 
@@ -114,12 +114,14 @@ grep orch-lite ~/.codex/config.toml
 Get-Content "$env:USERPROFILE\.codex\config.toml" | Select-String "orch-lite"
 ```
 
-The Desktop UI does not always display trusted plugin hooks, so the more reliable check is behavioral: open a **new session** and confirm the orch-lite injection appears at the start. `sessionStart` fires at session start; `preToolUse` only fires when a sub-agent is actually dispatched.
+The Desktop UI does not always display trusted plugin hooks, so the more reliable check is behavioral: open a **new session** and confirm the orch-lite injection appears at the start. `SessionStart` fires at session start; `PreToolUse` fires when a child-agent dispatch matching the tool name occurs.
 
 ### Notes
 
 - `hooks.state` is Codex's persistent trust state, not ordinary project configuration.
 - If the plugin version changes, hook content/hashes may change and Codex may show the state as `modified` — re-review and re-trust.
+- Trust is hash-pinned: editing a hook file invalidates the stored `trusted_hash`, and Codex then **skips that hook silently** — no error, no log line. Re-run `/hooks` and re-trust after any hook edit.
+- Symptom to remember: a hook that used to fire stops firing after an update or local edit, with nothing in the logs → trust hash, not a broken hook.
 - **Rollback**: restore from the `config.toml.bak-*` backup you made in step 1.
 
 ---
