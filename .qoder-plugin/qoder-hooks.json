@@ -6,6 +6,7 @@
           {
             "type": "command",
             "command": "sh \"${QODER_PLUGIN_ROOT}/bin/orch-lite\" session-start",
+            "timeout": 15,
             "async": false
           }
         ]
@@ -18,6 +19,7 @@
           {
             "type": "command",
             "command": "sh \"${QODER_PLUGIN_ROOT}/bin/orch-lite\" pre-tool-use",
+            "timeout": 15,
             "async": false
           }
         ]

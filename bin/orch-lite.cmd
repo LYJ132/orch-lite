@@ -18,14 +18,19 @@ if not defined SCRIPT (
 )
 
 if defined ORCH_LITE_PYTHON goto run_override
+goto run_search
 
 :run_override
 "%ORCH_LITE_PYTHON%" -B "%SCRIPT%"
 exit /b %ERRORLEVEL%
 
-where py >nul 2>nul && goto run_py
-where python >nul 2>nul && goto run_python
-where python3 >nul 2>nul && goto run_python3
+:run_search
+rem Presence alone is not enough: hosts can carry a broken stub
+rem (py.exe with no registered runtime exits 103 before the hook
+rem ever runs), so probe each interpreter with a trivial -c first.
+where py >nul 2>nul && py -3 -c "pass" >nul 2>nul && goto run_py
+where python >nul 2>nul && python -c "pass" >nul 2>nul && goto run_python
+where python3 >nul 2>nul && python3 -c "pass" >nul 2>nul && goto run_python3
 where uv >nul 2>nul && goto run_uv
 goto no_python
 

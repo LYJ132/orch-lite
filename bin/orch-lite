@@ -24,8 +24,26 @@ set -u
 # Resolve the plugin root from this script's own location, not from the
 # caller's cwd or an install-time variable: $0 survives any cache path.
 # Builtin parameter expansion only — external tools may be unreachable here.
-case $0 in
-  */*) SELF_DIR=${0%/*} ;;
+# Windows hosts expand ${CLAUDE_PLUGIN_ROOT} to a backslash path, so $0 can
+# read C:\...\bin\orch-lite with no '/' to anchor on and the strip below
+# would miss. Normalize \ to / first when $0 carries backslashes; POSIX-style
+# $0 values take the untouched fast path.
+A0=$0
+case $A0 in
+  *\\*)
+    NORM=
+    REST=$A0
+    while [ -n "$REST" ]; do
+      case $REST in
+        *\\*) NORM="$NORM${REST%%\\*}/"; REST=${REST#*\\} ;;
+        *)    NORM="$NORM$REST"; REST= ;;
+      esac
+    done
+    A0=$NORM
+    ;;
+esac
+case $A0 in
+  */*) SELF_DIR=${A0%/*} ;;
   *)   SELF_DIR=. ;;
 esac
 SELF=$(CDPATH= cd -- "$SELF_DIR" && pwd) || {

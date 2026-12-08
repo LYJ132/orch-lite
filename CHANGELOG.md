@@ -52,6 +52,19 @@
   entry point as launcher design rationale instead of an interpreter
   assumption.
 
+### Verified
+- Windows host-path matrix (release-verify, 2026-12-09): `bin/orch-lite` now
+  tolerates backslash separators in `$0` (a Windows host expands the plugin
+  root to `C:\...\bin\orch-lite`, where the old `*/*` anchor missed and the
+  root resolved from the caller's cwd); `bin/orch-lite.cmd` jumps to its
+  interpreter search instead of falling through into the empty-override
+  branch and probes each candidate with a trivial `-c` (a registered-but-
+  unconfigured `py.exe` exits 103 before any hook runs). From Git Bash with
+  a Windows backslash path and from cmd.exe: session-start → 0 with context,
+  pre-tool-use valid → 0 / malformed → 2, unknown subcommand → 0 with usage
+  on stderr; `uv run --python 3.12 python` executes in the incident
+  environment. `tests/run.sh` still 62/62.
+
 ## 1.3.4 (2026-11-23)
 
 ### Changed
