@@ -9,3 +9,7 @@
 *.json text eol=lf
 # Extensionless CLI script (no suffix for the glob rules above to match).
 scripts/orch-lite text eol=lf
+# Hook launcher, POSIX sh twin: same LF constraint as the CLI script above.
+bin/orch-lite text eol=lf
+# Hook launcher, Windows batch twin: cmd.exe needs CRLF, LF labels misparse.
+*.cmd text eol=crlf

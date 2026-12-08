@@ -15,12 +15,85 @@ Two supported installation paths (self-hosted marketplace; pick exactly one):
 
 ---
 
-## Platform support
+## Hook entry points: the launcher (design rationale)
 
-| Platform | Level | Notes |
-|---|---|---|
-| Claude Code / ZCode | Full | Hooks auto-register via the plugin manifest (`hooks/hooks.json`): SessionStart injection + dispatch-validate |
-| Codex | Hooks-capable (manual trust) | Codex ships a hooks engine (verified 2026-09-13): `SessionStart` (matcher on source) and synchronous `PreToolUse` (matcher on tool name; `spawn_agent` matches `Agent`) both exist, and plugins distribute hooks via `hooks/hooks.json` in the plugin root (this plugin also sets the `hooks` entry in `.codex-plugin/plugin.json` to the same file). Both hooks map directly to Codex's supported shapes (`session-init.py` emits `hookSpecificOutput` + `additionalContext`; `dispatch-validate.py` denies via exit 2 + stderr). Enabling multi-agent v2 and trusting the hooks (`/hooks`, `hooks.state` trusted_hash, project trust level) is covered step-by-step in [codex-setup.md](codex-setup.md) — do not duplicate those steps here. Until trust is granted the hooks do not run and the skill stays in model-layer-discipline mode (six-rule MUST block + Supremacy clause) — it remains safe without hooks. |
+Since 1.4.0 `hooks/hooks.json` never names an interpreter. Both entries run
+`sh "${CLAUDE_PLUGIN_ROOT}/bin/orch-lite" <subcommand>` (`session-start` →
+`hooks/session-init.py`, `pre-tool-use` → `hooks/dispatch-validate.py`) and
+the launcher resolves everything at run time. `bin/orch-lite.cmd` is the
+same contract for hosts whose hook shell is cmd.exe (declared in the
+manifest's per-platform field; hosts that ignore that field simply keep
+using the sh twin — the launcher design does not depend on either).
+
+**Why a launcher beats naming an interpreter.** A bare `python3 …` command
+asserts two things no host contract guarantees: that the shell which
+executes hook commands has an interpreter called `python3` on its PATH, and
+that the host honors per-platform command fields. Both assumptions are
+invisible until they fail, and their failure mode is indistinguishable from
+"nothing happened" (shell exit 127). Pushing the assumption into the
+launcher converts it into a run-time decision with a defined answer for
+every host: find an interpreter, or say out loud that the hooks are off.
+
+**Resolution rules.**
+- *Plugin root:* from the script's own `$0` (parameter expansion + `cd`/`pwd`
+  only — no external commands before the interpreter is found), never from
+  the caller's cwd and never only from a manifest variable. Marketplace
+  installers cache the plugin at arbitrary versioned paths; `$0` survives all
+  of them, and the launcher works even when run by hand from anywhere.
+- *Interpreter, in order:* `$ORCH_LITE_PYTHON` (explicit override — the
+  escape hatch when auto-detection guesses wrong), `python3`, `python`, then
+  `uv run --python 3.12`. The `uv` step covers hosts where interpreters are
+  uv-managed and not on the shell PATH at all.
+- *Invocation:* `exec <interp> -B <script>`, stdin untouched. `exec` is what
+  makes the exit-code contract survive: the gate's deny (2) reaches the host
+  verbatim instead of being flattened to the launcher's own status. `-B`
+  keeps read-only caches from collecting `__pycache__` next to the plugin.
+
+**The fail-open rule.** If no interpreter exists, the launcher prints one
+JSON object on stdout — `{"hookSpecificOutput":{"additionalContext":"…"}}`
+warning that the orch-lite hooks are inactive and naming the search order —
+and exits 0. Never error, never exit non-zero: a missing interpreter is an
+environment gap, not a session defect, and blocking or breaking the host
+over it punishes every session for a machine problem. But an inactive hook
+must not masquerade as an active one either — the gate and the SKILL.md
+injection are safety mechanisms, so their absence is pushed into the
+session's *context* (the one channel the model always reads) rather than
+into an error the user would dismiss as hook noise.
+
+**LF and the exec bit (pinned in `.gitattributes`).** `bin/orch-lite` must
+stay LF-only and mode 100755. A CR byte inside the sh file breaks POSIX shell
+parsing mid-line (the same class of failure as the CRLF shebang that has
+burned this project before), and since the manifest invokes the launcher
+with `sh <path>`, the exec bit is belt-and-braces for direct/scripted use —
+but check it after any sync because copy tools have silently stripped it.
+`bin/orch-lite.cmd` has the opposite constraint: cmd.exe misparses LF-only
+batch files (labels/goto can terminate early), hence `*.cmd text eol=crlf`.
+
+**Adapting to a host you have never seen.** Do not add per-host facts here;
+answer these questions about the host's hook contract instead, and the
+plugin's shape follows:
+1. *Which shell executes a hook command line?* If it is a POSIX sh: nothing
+   to do, the launcher works. If it is cmd/PowerShell: verify the `.cmd`/twin
+   entry is what runs (rename-free via the manifest's Windows field), and
+   test both subcommands plus the fail-open branch there.
+2. *Does the host expand the plugin-root variable in command strings?* If
+   yes, keep using it. If no, ship an absolute path to `bin/orch-lite` in
+   that host's registration — the launcher resolves its own root, so any
+   path that reaches the file works; the `.py` files must never be pointed
+   at directly, that is precisely the assumption being removed.
+3. *What are the event names and matcher syntax for "session start" and
+   "before a subagent-spawning tool call"?* Map `session-init.py` to the
+   former and `dispatch-validate.py` to the latter; the subcommand map in
+   the launcher is the single place to re-point if names differ.
+4. *How does the host learn allow vs. deny — exit codes, stdout JSON, or
+   both?* The python hooks speak the exit-code contract (0 silent pass / 2 +
+   stderr deny). If a host requires JSON on stdout, add a thin adapter in
+   the launcher layer ONLY — never teach the `.py` files about a host.
+5. *Does the host honor timeouts and per-platform command fields?* The
+   manifest declares 15 s per entry; a host that ignores them is safe (both
+   hooks finish in well under a second) and a host that ignores
+   platform-specific fields is equally safe because the primary command is
+   host-neutral by design.
 
 ---
 
@@ -28,8 +101,9 @@ Two supported installation paths (self-hosted marketplace; pick exactly one):
 
 | Hook | Event | Purpose |
 |---|---|---|
-| `session-init.py` | `SessionStart` | writes nothing (no state file since 1.3.0 — the runtime bootstrap is gone) + render the GATE_NOTICE from the gate constants single-sourced in `dispatch-validate.py` + probe `doctor` (Health) + inject the "5 Invariants", "Request Routing" and "Dispatch Package (MUST template)" sections verbatim from SKILL.md |
-| `dispatch-validate.py` | `PreToolUse` on `Agent\|Task` | enforces the dispatch contract by validating the fenced-JSON dispatch block (3 required fields; `feature_id` branch-safe; optional `worktree` shape + existence) via the ZCode exit-code contract: pass → silent exit 0, deny → reason on stderr + exit 2, internal error → fail-open exit 0 (never JSON on stdout). The tool `description` is free-form and is NOT compared with `feature_id`. |
+| `bin/orch-lite` | entry point for both events below | interpreter/root resolution + fail-open warning (see "Hook entry points" above); added 1.4.0 |
+| `session-init.py` | `SessionStart` (via `orch-lite session-start`) | writes nothing (no state file since 1.3.0 — the runtime bootstrap is gone) + render the GATE_NOTICE from the gate constants single-sourced in `dispatch-validate.py` + probe `doctor` (Health) + inject the "5 Invariants", "Request Routing" and "Dispatch Package (MUST template)" sections verbatim from SKILL.md |
+| `dispatch-validate.py` | `PreToolUse` on `spawn_agent\|Agent\|Task` (via `orch-lite pre-tool-use`) | enforces the dispatch contract by validating the fenced-JSON dispatch block (3 required fields; `feature_id` branch-safe; optional `worktree` shape + existence) via the exit-code contract: pass → silent exit 0, deny → reason on stderr + exit 2, internal error → fail-open exit 0 (never JSON on stdout). The tool `description` is free-form and is NOT compared with `feature_id`. |
 
 Both idempotent, degrade gracefully, never block.
 
@@ -41,8 +115,8 @@ Process documents (changelog, open questions, design decisions) live **outside t
 
 ### Deployment rules (each was a real silent failure)
 
-1. **Copy/sync preserves exec bits and LF.** A `-rw-r--r--` script or a CRLF shebang (`env: 'python3\r'`) kills every hook with no visible error. Self-check after any sync: `ls -l hooks/ scripts/` (all must show `x`) and `grep -r $'\r' hooks/ scripts/` (must be empty).
+1. **Copy/sync preserves exec bits and LF.** A `-rw-r--r--` script or a CRLF shebang (`env: 'python3\r'`) kills every hook with no visible error. Self-check after any sync: `ls -l hooks/ scripts/ bin/orch-lite` (all must show `x`) and `grep -r $'\r' hooks/ scripts/ bin/orch-lite` (must be empty).
 2. **`~/.zcode/cli/config.json` hook paths are absolute** — renaming the skill directory requires updating them.
-3. **Marketplace installers strip exec bits (observed 2026-09-13: cache 644 vs source 755)** — invoke through the CORRECT interpreter for the script language (these hooks are Python: `python3 <path>`); never a bare path (installers strip exec bits) — and never bash for a `.py`. Postmortem: v1.0.1 shipped bash-wrapped python and failed at import-time docstring (user report 2026-09-13).
+3. **Marketplace installers strip exec bits (observed 2026-09-13: cache 644 vs source 755)** — this is one of the reasons the manifest invokes the launcher through `sh <path>` (an interpreter argument, not a bare executable path) instead of pointing at the `.py` files: the entry point must survive a stripped bit. Never register a `.py` directly and never name an interpreter in a hook command (see "Hook entry points" above). Postmortem: v1.0.1 shipped bash-wrapped python and failed at import-time docstring (user report 2026-09-13).
 4. **The plugin install is the only install.** The flat copies (`~/.agents/skills/orch-lite/`, retired 2026-09-13 via tar snapshot `~/.agents/skills/orch-lite-flat-backup-20260913.tar.gz` + `mv` — the retired copy now lives at `~/.zcode/retired/orch-lite-flat-retired`, moved out of the skill-discovery roots on 2026-09-13 because discovery was still listing it as a skill) and `~/.zcode/skills/orch-lite/` are no longer live targets — the plugin (repo checkout / marketplace cache) is the single source of truth; edit here and reinstall/refresh the plugin to propagate. **Dual layout (Phase 1):** `SKILL.md` may sit at the repo root (flat install) or at `skills/orch-lite/SKILL.md` (plugin layout); the repo itself is plugin layout since Phase 1, and session-init resolves both candidates. **Skills layout (v1.0.7):** `skills/` holds TWO skills — `orch-lite/` (main-agent routing protocol) and `orch-lite-executor/` (the dispatched child executor's handbook: standard flow, commit discipline, reporting format; the executor skill is a sibling dir, never referenced by session-init's CONTRACT_SECTIONS).
 5. **Hooks are snapshotted at session start** — config/permission fixes only take effect in a NEW session; already-open sessions keep running the old (possibly dead) snapshot.

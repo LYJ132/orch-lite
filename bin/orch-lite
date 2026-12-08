@@ -1,0 +1,70 @@
+#!/bin/sh
+# orch-lite hook launcher — the single command line behind hooks/hooks.json.
+#
+# Why this file exists: a bare `python3 ...` hook command assumes the host's
+# shell PATH carries an interpreter under that name, which no host contract
+# guarantees. This launcher resolves the interpreter at run time instead, so
+# the same hooks.json works wherever the plugin is cached. Design rationale
+# and adaptation method: docs/maintenance.md.
+#
+# Contract (must stay identical to bin/orch-lite.cmd):
+#   session-start  -> hooks/session-init.py
+#   pre-tool-use   -> hooks/dispatch-validate.py
+#   stdin passes straight through; the hook's exit code IS the launcher's
+#   exit code (deny = exit 2 must reach the host).
+#   Unknown/missing subcommand -> usage on stderr, exit 0.
+#   No interpreter found      -> fail-open warning JSON on stdout, exit 0.
+#
+# POSIX sh only (hosts may execute this with dash, not bash); keep it
+# `sh -n` clean. LF-only endings + the git exec bit are pinned in
+# .gitattributes — do not let a sync tool rewrite them.
+
+set -u
+
+# Resolve the plugin root from this script's own location, not from the
+# caller's cwd or an install-time variable: $0 survives any cache path.
+# Builtin parameter expansion only — external tools may be unreachable here.
+case $0 in
+  */*) SELF_DIR=${0%/*} ;;
+  *)   SELF_DIR=. ;;
+esac
+SELF=$(CDPATH= cd -- "$SELF_DIR" && pwd) || {
+  printf 'orch-lite: cannot resolve the plugin root from "%s"\n' "$0" >&2
+  exit 0
+}
+ROOT=${SELF%/*}
+ROOT=${ROOT:-/}
+
+case "${1:-}" in
+  session-start)
+    SCRIPT="$ROOT/hooks/session-init.py"
+    ;;
+  pre-tool-use)
+    SCRIPT="$ROOT/hooks/dispatch-validate.py"
+    ;;
+  *)
+    printf 'usage: orch-lite {session-start|pre-tool-use}\n' >&2
+    exit 0
+    ;;
+esac
+
+# Interpreter search order: explicit override, then the two conventional
+# names on PATH, then uv (interpreters are often only uv-managed).
+if [ -n "${ORCH_LITE_PYTHON:-}" ]; then
+  exec "$ORCH_LITE_PYTHON" -B "$SCRIPT"
+fi
+if command -v python3 >/dev/null 2>&1; then
+  exec python3 -B "$SCRIPT"
+fi
+if command -v python >/dev/null 2>&1; then
+  exec python -B "$SCRIPT"
+fi
+if command -v uv >/dev/null 2>&1; then
+  exec uv run --python 3.12 python -B "$SCRIPT"
+fi
+
+# Fail open. A missing interpreter must never block the host — but an
+# inactive hook must not pass for an active one either, so the absence is
+# surfaced as session context instead of silence or an error.
+printf '%s\n' '{"hookSpecificOutput":{"additionalContext":"orch-lite hooks are INACTIVE: no Python interpreter found on PATH (search order: ORCH_LITE_PYTHON, python3, python, uv run). The dispatch gate is not enforcing and the skill context was not injected. Install a Python 3 or set ORCH_LITE_PYTHON."}}'
+exit 0

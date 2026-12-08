@@ -1109,6 +1109,110 @@ print(f"{len(ARTIFACTS)} user-facing artifacts: no 1.3.0 deleted-mechanism token
 PY
 }
 
+# --- hook launcher (bin/orch-lite, 1.4.0) ---
+
+# Run the launcher with PATH reduced to $1 (command-prefix assignment:
+# bash resolves the command WORD in the unmodified environment, so first
+# capture the sh path; the child `sh` and everything it looks up via
+# `command -v` then see only the sandbox PATH — no python, no uv).
+launcher_sandboxed() {  # $1=sandbox bin dir, $2=subcommand
+  local sb_sh
+  sb_sh="$(command -v sh)" || return 1
+  PATH="$1" ORCH_LITE_PYTHON= "$sb_sh" bin/orch-lite "$2"
+}
+
+launcher_stub_dir() {  # echo a fresh empty dir registered for cleanup
+  local d
+  d="$(mktemp -d)" || return 1
+  TMP_DIRS+=("$d")
+  mkdir -p "$d/stub" || return 1
+  printf '%s\n' "$d/stub"
+}
+
+launcher_make_stub() {  # $1=dir, $2=interpreter name — echoes a marker, ignores args
+  printf '#!/bin/sh\necho STUB_INTERP=%s\n' "$2" > "$1/$2" || return 1
+  chmod +x "$1/$2"
+}
+
+case_ln_syntax() {
+  sh -n bin/orch-lite
+}
+
+case_ln_no_cr() {
+  if grep -q $'\r' bin/orch-lite; then
+    printf 'bin/orch-lite contains CR bytes (must be LF-only)\n'
+    return 1
+  fi
+}
+
+case_ln_stub_python3() {
+  local bin out
+  bin="$(launcher_stub_dir)" || return 1
+  launcher_make_stub "$bin" python3 || return 1
+  out="$(launcher_sandboxed "$bin" session-start)" || return 1
+  case "$out" in
+    *STUB_INTERP=python3*) : ;;
+    *) printf 'python3 stub was not chosen: %s\n' "$out"; return 1 ;;
+  esac
+}
+
+case_ln_stub_python() {
+  local bin out
+  bin="$(launcher_stub_dir)" || return 1
+  launcher_make_stub "$bin" python || return 1
+  out="$(launcher_sandboxed "$bin" session-start)" || return 1
+  case "$out" in
+    *STUB_INTERP=python*) : ;;
+    *) printf 'python stub was not chosen: %s\n' "$out"; return 1 ;;
+  esac
+}
+
+case_ln_fail_open() {
+  local bin out rc
+  bin="$(launcher_stub_dir)" || return 1  # empty PATH: no python3/python/uv
+  out="$(launcher_sandboxed "$bin" session-start 2>/dev/null)" && rc=0 || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'missing interpreter must fail open with exit 0, got %s\n' "$rc"
+    return 1
+  fi
+  printf '%s' "$out" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+ctx = d["hookSpecificOutput"]["additionalContext"]
+assert ctx.strip(), "fail-open warning has empty additionalContext"
+'
+}
+
+case_ln_hooks_manifest_launcher() {
+  # Regression guard: a bare interpreter command in the manifest is exactly
+  # the 1.3.x failure mode (exit 127 on hosts whose bash PATH has no python).
+  if grep -nE '"command[Ww]*"[[:space:]]*:[[:space:]]*"(/usr/bin/)?python[3]?[[:space:]]' hooks/hooks.json; then
+    printf 'hooks/hooks.json still names a bare interpreter command\n'
+    return 1
+  fi
+  grep -F 'orch-lite\" session-start' hooks/hooks.json >/dev/null || {
+    printf 'SessionStart does not call the launcher\n'; return 1; }
+  grep -F 'orch-lite\" pre-tool-use' hooks/hooks.json >/dev/null || {
+    printf 'PreToolUse does not call the launcher\n'; return 1; }
+}
+
+case_ln_launcher_e2e() {
+  # Real interpreter end-to-end: the deny exit code (2) must survive exec.
+  local ev rc
+  ev="$(agent_event Agent "$(fenced_prompt "$PKG_OK")" true)"
+  printf '%s' "$ev" | sh bin/orch-lite pre-tool-use >/dev/null 2>&1 && rc=0 || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'valid package via launcher: expected exit 0, got %s\n' "$rc"
+    return 1
+  fi
+  ev="$(agent_event Agent "$(fenced_prompt '{"feature_id": "probe-1", "acceptance_criteria": ["a"]}')" true)"
+  printf '%s' "$ev" | sh bin/orch-lite pre-tool-use >/dev/null 2>&1 && rc=0 || rc=$?
+  if [ "$rc" -ne 2 ]; then
+    printf 'invalid package via launcher: expected exit 2, got %s\n' "$rc"
+    return 1
+  fi
+}
+
 # --- run everything ---
 
 run_case "FM.1   SKILL.md YAML frontmatter parses"        case_fm_parse
@@ -1166,6 +1270,13 @@ run_case "REPO.3 repo: workspace of child repos -> not initialized" case_repo_wo
 run_case "REPO.4 repo: empty dir (unclear root) -> not initialized" case_repo_empty_dir
 run_case "REPO.5 repo: inside a parent repo -> reused, no nested repo" case_repo_parent_repo
 run_case "REPO.6 repo: no commit yet -> reported, not silently accepted" case_repo_no_commit
+run_case "LN.1   launcher: sh -n POSIX syntax clean"                  case_ln_syntax
+run_case "LN.2   launcher: bin/orch-lite has no CR bytes"              case_ln_no_cr
+run_case "LN.3   launcher: PATH with only python3 -> python3 chosen"  case_ln_stub_python3
+run_case "LN.4   launcher: PATH with only python -> python chosen"    case_ln_stub_python
+run_case "LN.5   launcher: no interpreter -> fail-open JSON, exit 0"  case_ln_fail_open
+run_case "LN.6   hooks.json: launcher wired, no bare interpreter cmd" case_ln_hooks_manifest_launcher
+run_case "LN.7   launcher e2e: valid package exit 0, invalid exit 2"  case_ln_launcher_e2e
 
 printf '%s\n' "${SUMMARY[@]}"
 echo

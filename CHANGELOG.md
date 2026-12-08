@@ -15,6 +15,43 @@
   flow and CLI table. The DRIFT test now pins the three deleted reference
   names and the `references/` path in user-facing artifacts.
 
+## 1.4.0 (2026-12-08)
+
+### Added
+- **`bin/orch-lite` — the hook launcher.** The hooks no longer name an
+  interpreter; both `hooks/hooks.json` entries call
+  `sh "${CLAUDE_PLUGIN_ROOT}/bin/orch-lite" <subcommand>`, and the launcher
+  resolves the plugin root from its own location and the interpreter at run
+  time (`ORCH_LITE_PYTHON`, then `python3`, `python`, then `uv run --python
+  3.12`). Unknown/missing subcommand prints usage on stderr and exits 0;
+  when no interpreter exists the launcher fails open with a single warning
+  JSON on stdout (exit 0) naming the search order, so an inactive hook is
+  visible in session context instead of a silent exit 127. `bin/orch-lite.cmd`
+  is the same contract for hosts that execute hook commands through cmd.
+  Exit codes pass through unmodified (`exec`): the dispatch gate's deny (2)
+  still reaches the host.
+
+### Fixed
+- **Hooks died with `python3: command not found` (exit 127) on hosts whose
+  hook shell PATH carries no interpreter** (observed on Windows via a host
+  that runs `command` through bash and ignores `commandWindows`): the
+  SessionStart injection vanished and the PreToolUse dispatch gate silently
+  stopped enforcing. The launcher removes the bare-`python3` assumption from
+  `hooks/hooks.json` entirely.
+
+### Changed
+- `hooks/hooks.json`: explicit `timeout` 15 on both hook entries;
+  `.gitattributes` pins `bin/orch-lite` to LF and adds `*.cmd text eol=crlf`.
+- `tests/run.sh`: new LN.1–LN.7 matrix — POSIX syntax (`sh -n`), no CR
+  bytes, interpreter selection under PATH sandboxes (stub `python3` only,
+  stub `python` only, neither and no `uv` → fail-open JSON), the bare-
+  interpreter regression grep on the manifest, and launcher end-to-end exit
+  codes (valid package → 0, invalid → 2).
+- Version 1.3.4 → 1.4.0 in `.claude-plugin/plugin.json` and
+  `.codex-plugin/plugin.json`; `docs/maintenance.md` now documents the hook
+  entry point as launcher design rationale instead of an interpreter
+  assumption.
+
 ## 1.3.4 (2026-11-23)
 
 ### Changed
