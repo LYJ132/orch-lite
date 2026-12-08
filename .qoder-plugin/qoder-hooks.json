@@ -1,0 +1,27 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${QODER_PLUGIN_ROOT}/bin/orch-lite\" session-start",
+            "async": false
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "spawn_agent|Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${QODER_PLUGIN_ROOT}/bin/orch-lite\" pre-tool-use",
+            "async": false
+          }
+        ]
+      }
+    ]
+  }
+}
