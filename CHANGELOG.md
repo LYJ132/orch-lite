@@ -15,9 +15,21 @@
   flow and CLI table. The DRIFT test now pins the three deleted reference
   names and the `references/` path in user-facing artifacts.
 
-## 1.5.0 (2026-12-09)
+## 1.4.0 (2026-12-08)
 
 ### Added
+- **`bin/orch-lite` — the hook launcher.** The hooks no longer name an
+  interpreter; both `hooks/hooks.json` entries call
+  `sh "${CLAUDE_PLUGIN_ROOT}/bin/orch-lite" <subcommand>`, and the launcher
+  resolves the plugin root from its own location and the interpreter at run
+  time (`ORCH_LITE_PYTHON`, then `python3`, `python`, then `uv run --python
+  3.12`). Unknown/missing subcommand prints usage on stderr and exits 0;
+  when no interpreter exists the launcher fails open with a single warning
+  JSON on stdout (exit 0) naming the search order, so an inactive hook is
+  visible in session context instead of a silent exit 127. `bin/orch-lite.cmd`
+  is the same contract for hosts that execute hook commands through cmd.
+  Exit codes pass through unmodified (`exec`): the dispatch gate's deny (2)
+  still reaches the host.
 - **Worktree lifecycle is now a function of git state (`worktree gc`).**
   `scripts/orch-lite` takes a lock (`git worktree lock --reason orch-lite`)
   at create and drops it at merge/remove: the lock, not a timestamp, marks a
@@ -39,39 +51,6 @@
   flags, propagates the exit code; the interpreter search is untouched.
   Tests: LN.8 (passthrough), LN.9 (twin map parity + CRLF purity), SI.9–11.
 
-### Changed
-- **The manual T2 cleanup step is gone from both skills.** The DONE action is
-  now one line (report to user — gc reaps the checkout), the CLI table
-  advertises `worktree gc` instead of `worktree remove`, and the invariant-4 /
-  commit-discipline rationale states the stronger truth: the worktree is
-  disposable, only the branch survives. No new rules were added; both files
-  shrank. `docs/maintenance.md` documents the classifier, the lock-over-
-  timestamp choice, and the run points.
-
-### Fixed
-- **Exec bits restored.** `scripts/orch-lite`, `hooks/session-init.py` and
-  `tests/run.sh` had silently lost mode 100755 to a Windows-side rewrite
-  (the `.gitattributes` warning made real yet again); a full mode audit
-  against `main` now passes, so `./scripts/orch-lite --help` runs again.
-  Version fields unified at 1.5.0 across `.claude-plugin`, `.codex-plugin`
-  (both from 1.4.0) and `.qoder-plugin` (from 1.3.4).
-
-## 1.4.0 (2026-12-08)
-
-### Added
-- **`bin/orch-lite` — the hook launcher.** The hooks no longer name an
-  interpreter; both `hooks/hooks.json` entries call
-  `sh "${CLAUDE_PLUGIN_ROOT}/bin/orch-lite" <subcommand>`, and the launcher
-  resolves the plugin root from its own location and the interpreter at run
-  time (`ORCH_LITE_PYTHON`, then `python3`, `python`, then `uv run --python
-  3.12`). Unknown/missing subcommand prints usage on stderr and exits 0;
-  when no interpreter exists the launcher fails open with a single warning
-  JSON on stdout (exit 0) naming the search order, so an inactive hook is
-  visible in session context instead of a silent exit 127. `bin/orch-lite.cmd`
-  is the same contract for hosts that execute hook commands through cmd.
-  Exit codes pass through unmodified (`exec`): the dispatch gate's deny (2)
-  still reaches the host.
-
 ### Fixed
 - **Hooks died with `python3: command not found` (exit 127) on hosts whose
   hook shell PATH carries no interpreter** (observed on Windows via a host
@@ -79,6 +58,12 @@
   SessionStart injection vanished and the PreToolUse dispatch gate silently
   stopped enforcing. The launcher removes the bare-`python3` assumption from
   `hooks/hooks.json` entirely.
+- **Exec bits restored.** `scripts/orch-lite`, `hooks/session-init.py` and
+  `tests/run.sh` had silently lost mode 100755 to a Windows-side rewrite
+  (the `.gitattributes` warning made real yet again); a full mode audit
+  against `main` now passes, so `./scripts/orch-lite --help` runs again.
+  Version fields unified at 1.4.0 across `.claude-plugin`, `.codex-plugin`
+  and `.qoder-plugin` (the last from 1.3.4).
 
 ### Changed
 - `hooks/hooks.json`: explicit `timeout` 15 on both hook entries;
@@ -92,6 +77,13 @@
   `.codex-plugin/plugin.json`; `docs/maintenance.md` now documents the hook
   entry point as launcher design rationale instead of an interpreter
   assumption.
+- **The manual T2 cleanup step is gone from both skills.** The DONE action is
+  now one line (report to user — gc reaps the checkout), the CLI table
+  advertises `worktree gc` instead of `worktree remove`, and the invariant-4 /
+  commit-discipline rationale states the stronger truth: the worktree is
+  disposable, only the branch survives. No new rules were added; both files
+  shrank. `docs/maintenance.md` documents the classifier, the lock-over-
+  timestamp choice, and the run points.
 
 ### Verified
 - Windows host-path matrix (release-verify, 2026-12-09): `bin/orch-lite` now
