@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tests/run.sh — executable counterpart of the manual matrix in tests/hooks.md.
 #
-# Self-contained: no network, no writes outside mktemp -d sandboxes. From 1.5.0
+# Self-contained: no network, no writes outside mktemp -d sandboxes. From 1.4.0
 # session-init also runs the worktree gc pass, which DOES reap checkouts — so the
 # harness switches it off globally (below) and only the GC/SI.9 cases re-enable
 # it inside a sandbox. doctor stays a pure read everywhere.
@@ -678,7 +678,7 @@ case_doctor() {
 
   # (c) stale: a worktree whose feature branch is already merged into main
   # (git-native stale check: git worktree list + merged-branch state). The
-  # merge is done with --keep: since 1.5.0 a plain `worktree merge` REAPES the
+  # merge is done with --keep: since 1.4.0 a plain `worktree merge` REAPES the
   # checkout, so a stale worktree only exists when someone kept it (or merged
   # by hand) — which is exactly the state doctor must still report, and the
   # line now points at gc instead of at a manual `worktree remove` step.
@@ -841,7 +841,7 @@ case_wt_merge() {
   grep -q "Merged feature/login-fix into main" <<< "$out" || { echo "merged line missing: $out"; return 1; }
   git -C "$d" rev-parse -q --verify refs/heads/feature/login-fix >/dev/null || { echo "branch must be kept after merge"; return 1; }
   [ "$(git -C "$d" show main:work.txt 2>/dev/null)" = "work" ] || { echo "merge content missing on main"; return 1; }
-  # 1.5.0: integrating is the moment the checkout stops being needed
+  # 1.4.0: integrating is the moment the checkout stops being needed
   grep -q "Worktree reaped (integrated)" <<< "$out" || { echo "merge did not reap the worktree: $out"; return 1; }
   [ ! -d "$d/.worktrees/login-fix" ] || { echo "the integrated worktree is still on disk"; return 1; }
 }
@@ -902,7 +902,7 @@ case_wt_remove_unlocks() {
   git -C "$d" rev-parse -q --verify refs/heads/feature/login-fix >/dev/null || { echo "branch must be kept"; return 1; }
 }
 
-# --- worktree gc: the classifier (1.5.0) -----------------------------------
+# --- worktree gc: the classifier (1.4.0) -----------------------------------
 # One sandbox carrying every class the classifier can produce, built once per
 # case (mktemp -d, thrown away by the trap):
 #   g-merged   clean + feature/g-merged merged into main   -> removed
@@ -1132,7 +1132,7 @@ case_gc_outside_repo() {
   [ -z "$(ls -A "$d")" ] || { echo "gc created something outside a repo: $(ls -A "$d")"; return 1; }
 }
 
-# --- session-init: the SessionStart gc pass (1.5.0) -------------------------
+# --- session-init: the SessionStart gc pass (1.4.0) -------------------------
 
 case_si_gc_line() {
   # One summary line, injected verbatim, and the merged checkout really is
@@ -1585,7 +1585,7 @@ case_ln_hooks_manifest_launcher() {
     printf 'SessionStart does not call the launcher\n'; return 1; }
   grep -F 'orch-lite\" pre-tool-use' hooks/hooks.json >/dev/null || {
     printf 'PreToolUse does not call the launcher\n'; return 1; }
-  # 1.5.0: the janitor is a hook event too, so cleanup needs no memorized step.
+  # 1.4.0: the janitor is a hook event too, so cleanup needs no memorized step.
   python3 - hooks/hooks.json <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))

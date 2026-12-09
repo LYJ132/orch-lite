@@ -111,7 +111,7 @@ Both idempotent, degrade gracefully, never block.
 
 ---
 
-## Worktree lifecycle: the lock decides, gc reaps (added 1.5.0)
+## Worktree lifecycle: the lock decides, gc reaps (added 1.4.0)
 
 Cleanup is no longer a step anyone runs or memorizes — it is a function of
 git state, computed by ONE classifier (`_classify_worktrees` in
