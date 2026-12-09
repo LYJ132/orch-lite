@@ -728,6 +728,8 @@ def _remove_checkout(path: Path, feature_id: str) -> tuple:
     """`git worktree remove` a CLEAN checkout. Never --force: a dirty tree is
     the one thing this pass must not touch (the caller is expected to have
     checked). Returns (ok, message)."""
+    # 1.4.0 left locks behind and git cannot remove a locked tree: unlock once (not the lock lifecycle).
+    _run_git("worktree", "unlock", str(path))
     code, out = _run_git("worktree", "remove", str(path))
     if code != 0:
         return False, "could not remove %s: %s" % (feature_id, out.splitlines()[-1] if out else "git error")
@@ -1233,15 +1235,19 @@ def worktree_gc(args):
     for row in rows:
         state = row["state"]
         tokens = GC_DRY_ROWS if args.dry_run else GC_ROWS
-        print("  %s; %s" % (tokens.get(state, state + " %s") % row["fid"], row["detail"]))
+        # Printed after the verdict: a removal that failed is reported only as failed.
+        line = "%s; %s" % (tokens.get(state, state + " %s") % row["fid"], row["detail"])
         if state not in removed:
+            print("  %s" % line)
             kept[state] = kept.get(state, 0) + 1
             continue
         if args.dry_run:
+            print("  %s" % line)
             removed[state] += 1
             continue
         ok, note = _remove_checkout(row["path"], row["fid"])
         if ok:
+            print("  %s" % line)
             removed[state] += 1
         else:
             kept[state] = kept.get(state, 0) + 1
