@@ -26,6 +26,19 @@
           }
         ]
       }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/orch-lite\" gc",
+            "commandWindows": "\"${CLAUDE_PLUGIN_ROOT}/bin/orch-lite.cmd\" gc",
+            "timeout": 15,
+            "async": false
+          }
+        ]
+      }
     ]
   }
 }

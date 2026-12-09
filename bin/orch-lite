@@ -10,6 +10,7 @@
 # Contract (must stay identical to bin/orch-lite.cmd):
 #   session-start  -> hooks/session-init.py
 #   pre-tool-use   -> hooks/dispatch-validate.py
+#   gc [flags...]  -> scripts/orch-lite worktree gc [flags...]
 #   stdin passes straight through; the hook's exit code IS the launcher's
 #   exit code (deny = exit 2 must reach the host).
 #   Unknown/missing subcommand -> usage on stderr, exit 0.
@@ -60,8 +61,17 @@ case "${1:-}" in
   pre-tool-use)
     SCRIPT="$ROOT/hooks/dispatch-validate.py"
     ;;
+  gc)
+    # The worktree janitor: the same interpreter search, the same script that
+    # hooks.json already runs. Rewrite the arguments so the CLI sees its real
+    # subcommand, then let any extra flags (--dry-run, --branches, ...) fall
+    # through to it.
+    shift
+    set -- worktree gc "$@"
+    SCRIPT="$ROOT/scripts/orch-lite"
+    ;;
   *)
-    printf 'usage: orch-lite {session-start|pre-tool-use}\n' >&2
+    printf 'usage: orch-lite {session-start|pre-tool-use|gc} [extra args for gc]\n' >&2
     exit 0
     ;;
 esac
@@ -69,16 +79,16 @@ esac
 # Interpreter search order: explicit override, then the two conventional
 # names on PATH, then uv (interpreters are often only uv-managed).
 if [ -n "${ORCH_LITE_PYTHON:-}" ]; then
-  exec "$ORCH_LITE_PYTHON" -B "$SCRIPT"
+  exec "$ORCH_LITE_PYTHON" -B "$SCRIPT" "$@"
 fi
 if command -v python3 >/dev/null 2>&1; then
-  exec python3 -B "$SCRIPT"
+  exec python3 -B "$SCRIPT" "$@"
 fi
 if command -v python >/dev/null 2>&1; then
-  exec python -B "$SCRIPT"
+  exec python -B "$SCRIPT" "$@"
 fi
 if command -v uv >/dev/null 2>&1; then
-  exec uv run --python 3.12 python -B "$SCRIPT"
+  exec uv run --python 3.12 python -B "$SCRIPT" "$@"
 fi
 
 # Fail open. A missing interpreter must never block the host — but an

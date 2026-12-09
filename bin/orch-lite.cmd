@@ -1,8 +1,9 @@
 @echo off
 rem orch-lite hook launcher - Windows cmd twin of bin/orch-lite (sh).
 rem
-rem Same contract: subcommand map, stdin passthrough, the hook's exit code
-rem propagates, unknown subcommand -> usage on stderr + exit 0, and no
+rem Same contract: subcommand map (session-start, pre-tool-use, and gc ->
+rem scripts\orch-lite worktree gc with its flags), stdin passthrough, the hook's
+rem exit code propagates, unknown subcommand -> usage on stderr + exit 0, and no
 rem interpreter found -> fail-open warning JSON on stdout + exit 0.
 rem Interpreter search order: ORCH_LITE_PYTHON, py -3, python, python3, uv.
 setlocal
@@ -10,18 +11,33 @@ setlocal
 set "ROOT=%~dp0.."
 
 set "SCRIPT="
+set "EXTRA="
 if /I "%~1"=="session-start" set "SCRIPT=%ROOT%\hooks\session-init.py"
 if /I "%~1"=="pre-tool-use" set "SCRIPT=%ROOT%\hooks\dispatch-validate.py"
+if /I "%~1"=="gc" set "SCRIPT=%ROOT%\scripts\orch-lite"
 if not defined SCRIPT (
-  echo usage: orch-lite.cmd session-start or pre-tool-use 1>&2
+  echo usage: orch-lite.cmd session-start or pre-tool-use or gc [flags] 1>&2
   exit /b 0
 )
 
+rem The gc subcommand is the CLI's `worktree gc`, so rewrite the arguments here
+rem and pass any remaining flags (--dry-run, --branches, ...) through. %* is
+rem parse-time expanded, so the extras are collected one shift at a time
+rem instead.
+if /I not "%~1"=="gc" goto dispatch
+shift
+
+:collect
+if "%~1"=="" goto dispatch
+set "EXTRA=%EXTRA% %~1"
+goto collect
+
+:dispatch
 if defined ORCH_LITE_PYTHON goto run_override
 goto run_search
 
 :run_override
-"%ORCH_LITE_PYTHON%" -B "%SCRIPT%"
+"%ORCH_LITE_PYTHON%" -B "%SCRIPT%"%EXTRA%
 exit /b %ERRORLEVEL%
 
 :run_search
@@ -35,19 +51,19 @@ where uv >nul 2>nul && goto run_uv
 goto no_python
 
 :run_py
-py -3 -B "%SCRIPT%"
+py -3 -B "%SCRIPT%"%EXTRA%
 exit /b %ERRORLEVEL%
 
 :run_python
-python -B "%SCRIPT%"
+python -B "%SCRIPT%"%EXTRA%
 exit /b %ERRORLEVEL%
 
 :run_python3
-python3 -B "%SCRIPT%"
+python3 -B "%SCRIPT%"%EXTRA%
 exit /b %ERRORLEVEL%
 
 :run_uv
-uv run --python 3.12 python -B "%SCRIPT%"
+uv run --python 3.12 python -B "%SCRIPT%"%EXTRA%
 exit /b %ERRORLEVEL%
 
 :no_python

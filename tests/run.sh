@@ -1585,6 +1585,22 @@ case_ln_hooks_manifest_launcher() {
     printf 'SessionStart does not call the launcher\n'; return 1; }
   grep -F 'orch-lite\" pre-tool-use' hooks/hooks.json >/dev/null || {
     printf 'PreToolUse does not call the launcher\n'; return 1; }
+  # 1.5.0: the janitor is a hook event too, so cleanup needs no memorized step.
+  python3 - hooks/hooks.json <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+groups = d["hooks"].get("SubagentStop")
+assert groups, "SubagentStop is not in the manifest (gc must run without being asked)"
+hooks = groups[0]["hooks"]
+assert len(groups) == 1 and len(hooks) == 1, "SubagentStop must hold exactly one hook"
+h = hooks[0]
+assert h["type"] == "command"
+assert h["command"].endswith('bin/orch-lite" gc'), h["command"]
+assert h["command"].startswith('sh "'), h["command"]
+assert h["commandWindows"].endswith('bin/orch-lite.cmd" gc'), h["commandWindows"]
+assert h["timeout"] == 15, h["timeout"]
+assert "matcher" not in groups[0], "SubagentStop fires on every child stop; a matcher narrows it"
+PY
 }
 
 case_ln_launcher_e2e() {
@@ -1602,6 +1618,53 @@ case_ln_launcher_e2e() {
     printf 'invalid package via launcher: expected exit 2, got %s\n' "$rc"
     return 1
   fi
+}
+
+case_ln_gc_passthrough() {
+  # The third subcommand is a front door to the CLI, not a second
+  # implementation: `launcher gc --dry-run` must reach
+  # `scripts/orch-lite worktree gc --dry-run` through the same interpreter
+  # search, keep the flags, and propagate the exit code.
+  local d out rc
+  d="$(wt_repo)" || return 1
+  out="$(cd "$d" && sh "$SKILL_DIR/bin/orch-lite" gc --dry-run)" || rc=$?
+  rc="${rc:-0}"
+  [ "$rc" -eq 0 ] || { printf 'launcher gc exited %s: %s\n' "$rc" "$out"; return 1; }
+  printf '%s\n' "$out" | grep -q "DRY RUN, nothing changes" \
+    || { printf 'the --dry-run flag did not survive the launcher: %s\n' "$out"; return 1; }
+  printf '%s\n' "$out" | grep -q "^gc (dry-run): " \
+    || { printf 'no gc summary reached the caller: %s\n' "$out"; return 1; }
+  # and the flags really are forwarded, not swallowed: --branches changes the
+  # branch sentence in the dry-run output
+  out="$(cd "$d" && sh "$SKILL_DIR/bin/orch-lite" gc --dry-run --branches)" || return 1
+  printf '%s\n' "$out" | grep -q "archiv" \
+    || { printf '--branches did not reach the CLI: %s\n' "$out"; return 1; }
+}
+
+case_ln_cmd_twin() {
+  # bin/orch-lite.cmd is the same contract on cmd.exe: it must stay CRLF-pure
+  # (goto/label parsing breaks on LF), carry the same three subcommands, and
+  # route gc to scripts\orch-lite exactly like the sh launcher.
+  local cmd total crlf
+  cmd="bin/orch-lite.cmd"
+  total="$(wc -l < "$cmd")"
+  crlf="$(grep -c "$(printf '\r$')" "$cmd" || true)"
+  [ "${crlf:-0}" -eq "$total" ] || {
+    printf '%s is not CRLF-pure (%s of %s lines)\n' "$cmd" "$crlf" "$total"; return 1; }
+  local sub
+  for sub in session-start pre-tool-use gc; do
+    grep -qi "if /I \"%~1\"==\"$sub\"" "$cmd" || {
+      printf 'cmd launcher is missing the %s subcommand\n' "$sub"; return 1; }
+  done
+  grep -qi 'scripts\\orch-lite' "$cmd" || {
+    printf 'cmd launcher does not route gc to scripts\\orch-lite\n'; return 1; }
+  grep -q 'EXTRA' "$cmd" || {
+    printf 'cmd launcher drops the extra gc flags\n'; return 1; }
+  # The sh twin must carry the same map; the two files drift together or not at all.
+  for sub in session-start pre-tool-use gc; do
+    grep -q "  $sub)" bin/orch-lite || {
+      printf 'sh launcher is missing the %s subcommand\n' "$sub"; return 1; }
+  done
 }
 
 # --- run everything ---
@@ -1683,6 +1746,8 @@ run_case "LN.4   launcher: PATH with only python -> python chosen"    case_ln_st
 run_case "LN.5   launcher: no interpreter -> fail-open JSON, exit 0"  case_ln_fail_open
 run_case "LN.6   hooks.json: launcher wired, no bare interpreter cmd" case_ln_hooks_manifest_launcher
 run_case "LN.7   launcher e2e: valid package exit 0, invalid exit 2"  case_ln_launcher_e2e
+run_case "LN.8   launcher gc: flags reach scripts/orch-lite worktree gc" case_ln_gc_passthrough
+run_case "LN.9   launcher twins: same subcommand map, .cmd stays CRLF-pure" case_ln_cmd_twin
 
 printf '%s\n' "${SUMMARY[@]}"
 echo
