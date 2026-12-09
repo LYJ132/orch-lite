@@ -31,21 +31,24 @@
   Exit codes pass through unmodified (`exec`): the dispatch gate's deny (2)
   still reaches the host.
 - **Worktree lifecycle is now a function of git state (`worktree gc`).**
-  `scripts/orch-lite` takes a lock (`git worktree lock --reason orch-lite`)
-  at create and drops it at merge/remove: the lock, not a timestamp, marks a
-  checkout live. One classifier (`_classify_worktrees`) decides every
-  worktree's fate with the invariant `dirty => never touch, clean =>
-  disposable` — merged+clean and aged-unlocked-clean checkouts are removed,
-  dirty and locked ones never touched, stale locks reported for a human.
+  Integration is read from git's own record instead of from a marker this CLI
+  holds: a branch counts as integrated when its tip is an ancestor of main or
+  main's reflog names the merge (`git log -g main`), which is what lets a
+  fast-forward-integrated checkout — branch tip equal to main's tip — be told
+  apart from a freshly created one. One classifier (`_classify_worktrees`)
+  decides every worktree's fate with the invariant `dirty => never touch, clean
+  => disposable` — integrated+clean and aged-unintegrated checkouts are removed,
+  dirty ones and unregistered directories never touched, everything else reported
+  as waiting; a missing or unreadable integration record keeps the checkout.
   `worktree gc [--dry-run] [--older-than N] [--branches]` exposes it;
   `--branches` is the only opt-in that touches branches, and it parks each
-  merged branch as an `archive/<fid>` tag first. `doctor` now reads the same
+  integrated branch as an `archive/<fid>` tag first. `doctor` now reads the same
   classifier, so the report and the janitor can never disagree.
 - **The janitor runs on its own.** `hooks/session-init.py` executes a gc pass
   at session start (one appended summary line, fail-open), `hooks/hooks.json`
   registers `SubagentStop` for a pass whenever a child finishes, and
-  `worktree merge` auto-removes the worktree unless `--keep`. Hosts without a
-  subagent-finish event simply fall back to the session-start pass.
+  `worktree merge` is a pure merge — reaping has exactly one owner, `worktree gc`.
+  Hosts without a subagent-finish event simply fall back to the session-start pass.
 - **`gc` subcommand in both launcher twins** (`bin/orch-lite`,
   `bin/orch-lite.cmd`): rewrites to `scripts/orch-lite worktree gc`, forwards
   flags, propagates the exit code; the interpreter search is untouched.
@@ -82,8 +85,8 @@
   advertises `worktree gc` instead of `worktree remove`, and the invariant-4 /
   commit-discipline rationale states the stronger truth: the worktree is
   disposable, only the branch survives. No new rules were added; both files
-  shrank. `docs/maintenance.md` documents the classifier, the lock-over-
-  timestamp choice, and the run points.
+  shrank. `docs/maintenance.md` documents the classifier, the recorded-
+  integration-over-timestamp choice, and the run points.
 
 ### Verified
 - Windows host-path matrix (release-verify, 2026-12-09): `bin/orch-lite` now

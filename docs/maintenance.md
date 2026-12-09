@@ -111,47 +111,63 @@ Both idempotent, degrade gracefully, never block.
 
 ---
 
-## Worktree lifecycle: the lock decides, gc reaps (added 1.4.0)
+## Worktree lifecycle: git's record decides, gc reaps (added 1.4.0)
 
 Cleanup is no longer a step anyone runs or memorizes — it is a function of
 git state, computed by ONE classifier (`_classify_worktrees` in
-`scripts/orch-lite`). `doctor`, the hooks' gc pass, `worktree merge`'s
-auto-remove and `worktree gc` itself all read it, so no two views of the
-tree can ever disagree.
+`scripts/orch-lite`). `doctor`, the hooks' gc pass and `worktree gc` itself all
+read it, so no two views of the tree can ever disagree.
+
+**What this cleanup is for.** `git worktree list` is the main agent's "what is in
+flight" signal: chat/task/resume routing reads it, and the dispatch gate reads
+it before handing out a new area. Every signal used for routing must be honest,
+so the purpose of the janitor is to keep that list equal to the work actually
+still in progress — an integrated checkout left behind is a false "in flight"
+that misdirects the next dispatch. Disk cost is secondary; the list's honesty is
+the product.
 
 **The invariant: `dirty => never touch`, `clean => disposable`.** The branch
 carries every commit, so a clean checkout is a convenience, not an asset —
-re-attaching one costs a single `worktree create`. A dirty checkout is
-someone's in-flight work; no clock and no policy justifies deleting it. This
-is why the skills could drop the manual T2 cleanup instruction entirely:
-what preserves a child's work was never the directory, it is the commit.
+re-attaching one costs a single `worktree create`. A dirty checkout is someone's
+in-flight work; no clock and no policy justifies deleting it. This is why the
+skills could drop the manual T2 cleanup instruction entirely: what preserves a
+child's work was never the directory, it is the commit.
 
-**Why a lock, not a timestamp, marks live-ness.** A timestamp answers "when
-did this touch disk" — an unreliable proxy: an idle-but-live executor, a
-paused session, or a machine that slept overnight all look abandoned. The
-CLI instead owns a signal it can actually read: `git worktree lock --reason
-orch-lite` is taken at `create` and dropped at `merge`/`remove`. Locked =>
-live, full stop; the lock reason doubles as the marker of an orch-lite-
-managed checkout. The retention window (`--older-than`, default 7 days) only
-speaks for UNLOCKED unmerged checkouts — experiments left over from before
-the lock existed — and never overrides the lock: a locked checkout with no
-commit for `GC_STALE_LOCK_DAYS` is reported for a human, never auto-unlocked
-(a lock is a statement someone placed on purpose).
+**Why a recorded integration, not a marker this CLI holds.** Integration has to
+be a fact git already knows, because anything the CLI stores for itself is a
+second ledger that can disagree with the first. The two git-native readings are
+combined: the ancestry graph (`git branch --merged main --list feature/*`) says
+which branches main carries, and main's own reflog (`git log -g main`, subjects
+like `merge feature/<fid>: Fast-forward`) says which branches the main agent
+merged and when it happened. The reflog is what resolves the one case the
+ancestry graph cannot: after a fast-forward integration the branch tip and main's
+tip are the same commit, so "just integrated" and "just created, nothing
+committed yet" are otherwise indistinguishable — a timestamp or a marker the CLI
+placed on the checkout would both answer that question by guessing, and a guess
+about someone else's in-flight work is exactly the wrong instrument. A recorded
+event answers it instead with something that already happened.
+A timestamp survives only where git genuinely offers no record: the retention
+window (`--older-than`, default 7 days) speaks for clean checkouts git does not
+record as integrated, and it can only ever reap an abandoned experiment — the
+branch keeps every commit.
 
-**The verdicts:** merged+clean → remove; dirty → keep, never touched; locked
-→ keep — including live-but-empty ones, since `create` and the child's first
-commit must never leave a window where the area could be reaped; clean,
-unmerged, unlocked, past retention → remove; everything else → report only.
-`worktree gc --branches` is the one opt-in that touches branches: it parks a
-merged branch as an `archive/<fid>` tag before deleting, so the reuse-first
-entry point survives the cleanup. `--dry-run` only classifies and prints —
-run it first; that output is the decision, verbatim.
+**Fail-safe direction.** If main's record is missing, unreadable, empty or
+expired, the branch is treated as NOT integrated and is kept, and the report says
+so. Nothing is ever removed on a signal that is not there.
 
-**When it runs:** after a child finishes (`SubagentStop`) and at every
-session start — hosts without a subagent-finish event simply fall back to
-the session-start pass, which is why no platform needs to be enumerated
-here. All of it is fail-open: the gc pass appends at most one summary line
-to the session context, and a crashing janitor cannot break a session.
+**The verdicts:** unregistered directory on disk → keep + report; dirty → keep +
+report; integrated + clean → remove the checkout; not integrated + clean + older
+than the retention window → remove the checkout; everything else → keep + report
+as waiting. `worktree gc --branches` is the one opt-in that touches branches: it
+parks an integrated branch as an `archive/<fid>` tag before deleting, so the
+reuse-first entry point survives the cleanup. `--dry-run` only classifies and
+prints — run it first; that output is the decision, verbatim.
+
+**When it runs:** after a child finishes (`SubagentStop`) and at every session
+start; a host without a subagent-finish event simply falls back to the
+session-start pass. All of it is fail-open: the gc pass appends at most one
+summary line to the session context, and a crashing janitor cannot break a
+session.
 
 ---
 

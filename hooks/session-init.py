@@ -18,9 +18,10 @@ own location (`__file__`) — zero hardcoded absolute paths. On session start:
 5. Run `orch-lite worktree gc` and inject its single `gc: ...` summary line,
    so worktree cleanup is a session event rather than a step the main agent
    has to remember. This is the only part of SessionStart that touches the
-   repository, and it only ever reaps checkouts git already proves disposable
-   (merged, or clean and past the retention window); a dirty or locked tree is
-   left alone and reported. Outside a repository nothing happens; set
+   repository, and it only ever reaps checkouts git already proves integrated
+   or abandoned; a dirty checkout, an unregistered directory and anything the
+   integration record cannot vouch for is left alone and reported. Outside a
+   repository nothing happens; set
    `ORCH_LITE_GC=0` to keep the hook read-only.
 
 Fail-soft rendering: a CLI-derived section whose CLI call fails (non-zero
@@ -243,8 +244,8 @@ def gc_section() -> str:
 
     This is where the manual T2 step used to live: instead of asking the model
     to remember `worktree remove`, the hook runs `orch-lite worktree gc` (which
-    reaps merged and abandoned checkouts, never a dirty one, never a branch) and
-    injects the single `gc: ...` summary line the command ends with.
+    reaps integrated and abandoned checkouts, never a dirty one, never a branch)
+    and injects the single `gc: ...` summary line the command ends with.
 
     Fail-soft by construction: a shorter timeout than the doctor probe, a
     subcommand that may not exist on an older install, and any exception at all

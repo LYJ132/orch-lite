@@ -246,7 +246,7 @@ CLI groups: `worktree` / `repo` / `doctor` — requires **Python >= 3.9** for th
 | `repo` | Main, T1 | ensure a usable repository exists (idempotent): reuse an existing one; initialize only when the project root is unambiguous; never overwrite `.gitignore`; commit the project files as the tracked baseline (secret safety net: `.env*`, `*.pem`, `*.p12`, `id_rsa*`, `id_ed25519*`); stop and report when the root is unclear |
 | `worktree create --feature-id <fid> [--base main]` | Main, T1 | create (or idempotently reuse) `.worktrees/<fid>/` on `feature/<fid>`; refuses only when the branch is checked out elsewhere (`feature busy`); writes no state |
 | `worktree list` | anyone | worktrees under `.worktrees/` grouped by feature branch, plus feature branches with no active worktree (kept, not deleted) |
-| `worktree gc [--dry-run] [--branches]` | hooks, Main | reap disposable checkouts (`dirty => never touch`, merged/aged clean removed) |
+| `worktree gc [--dry-run] [--branches]` | hooks, Main | reap disposable checkouts (`dirty => never touch`, integrated/aged clean removed) |
 | `worktree merge --feature-id <fid> [--into main]` | Main | integrate the feature branch into main (git merge-tree pre-check) |
 | `doctor` | anyone (main, hooks) | hygiene scan: running version, dirty worktrees, stale worktrees whose feature branch is already merged (git worktree list + merged-branch state), feature_id-authored commits made directly on main (first-parent scan); always exits 0 (feeds session-init Health) |
 
