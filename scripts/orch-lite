@@ -3,7 +3,7 @@
 # not an importable module -- keep the 100755 exec bit (see .gitattributes: sync tools
 # have stripped it, plus rewritten CRLF, and killed every hook).
 """
-Orch-lite CLI Tool (1.5.0)
+Orch-lite CLI Tool (1.4.0)
 
 Stateless by design: every fact lives in git (feature/<feature_id> branches,
 git worktree list, the worktree lock) or in the conversation. feature_id is
