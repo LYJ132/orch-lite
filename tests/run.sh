@@ -1195,6 +1195,64 @@ case_gc_no_record_fail_safe() {
     || { echo "gc deleted the branch of the kept checkout"; return 1; }
 }
 
+gc_path_locked() {  # $1=repo, $2=worktree path: does git still report a lock on it?
+  git -C "$1" worktree list --porcelain \
+    | grep -A3 "^worktree $2\$" | grep -q "^locked"
+}
+
+case_gc_locked_upgrade() {
+  # The upgrade case: the published 1.4.0 `worktree create` LOCKED every checkout it
+  # made, and git refuses to remove a locked tree. gc releases such a foreign lock,
+  # reaps the integrated checkout, and reports it ONCE — never "removed" and "could
+  # not remove" in the same run. A DIRTY locked tree is never removed and never
+  # unlocked: the unlock belongs to the removal path only.
+  local d out
+  d="$(wt_repo)" || return 1
+  wt_cli "$d" worktree create --feature-id g-oldlock >/dev/null || return 1
+  printf 'old version work\n' > "$d/.worktrees/g-oldlock/a.txt" || return 1
+  git -C "$d/.worktrees/g-oldlock" add a.txt || return 1
+  git -C "$d/.worktrees/g-oldlock" -c user.name=g-oldlock -c user.email=g@l commit -q -m "1.4.0 work" || return 1
+  # exactly the lock 1.4.0 put on it (its WORKTREE_LOCK_REASON was "orch-lite")
+  git -C "$d" worktree lock "$d/.worktrees/g-oldlock" --reason orch-lite || return 1
+  gc_path_locked "$d" "$d/.worktrees/g-oldlock" \
+    || { echo "fixture broken: the checkout is not locked the way 1.4.0 locked it"; return 1; }
+  ( cd "$d" && git -c user.name=t -c user.email=t@l merge -q --ff-only feature/g-oldlock ) || return 1
+
+  # and a dirty one under the same lock, to be left completely alone
+  wt_cli "$d" worktree create --feature-id g-dirtylock >/dev/null || return 1
+  printf 'scratch\n' > "$d/.worktrees/g-dirtylock/scratch.txt" || return 1
+  git -C "$d" worktree lock "$d/.worktrees/g-dirtylock" --reason orch-lite || return 1
+
+  out="$(wt_cli "$d" worktree gc --dry-run)" || return 1
+  grep -q "would remove g-oldlock (integrated)" <<< "$out" \
+    || { echo "--dry-run does not class the locked checkout as removable: $out"; return 1; }
+  [ -d "$d/.worktrees/g-oldlock" ] || { echo "--dry-run removed the locked checkout"; return 1; }
+  gc_path_locked "$d" "$d/.worktrees/g-oldlock" \
+    || { echo "--dry-run released a lock it only reported"; return 1; }
+
+  out="$(wt_cli "$d" worktree gc)" || { echo "gc exited non-zero on a locked checkout: $out"; return 1; }
+  printf '%s\n' "$out"
+  [ ! -d "$d/.worktrees/g-oldlock" ] \
+    || { echo "gc kept a locked checkout that main already integrated"; return 1; }
+  [ "$(grep -c 'removed g-oldlock' <<< "$out")" -eq 1 ] \
+    || { echo "the removed line must appear exactly once: $out"; return 1; }
+  if grep -q "could not remove" <<< "$out"; then
+    echo "gc still reports a failed removal for a locked tree"; return 1
+  fi
+  grep -q "^gc: removed 1 (integrated)" <<< "$out" \
+    || { echo "the summary line does not count the reaped checkout: $out"; return 1; }
+  if grep -q "failed" <<< "$out"; then
+    echo "the summary counts a successfully reaped checkout as a failure: $out"; return 1
+  fi
+  git -C "$d" rev-parse -q --verify refs/heads/feature/g-oldlock >/dev/null \
+    || { echo "gc deleted the branch without --branches"; return 1; }
+  [ -d "$d/.worktrees/g-dirtylock" ] || { echo "gc removed a DIRTY locked tree"; return 1; }
+  [ -f "$d/.worktrees/g-dirtylock/scratch.txt" ] || { echo "gc discarded uncommitted work"; return 1; }
+  gc_path_locked "$d" "$d/.worktrees/g-dirtylock" \
+    || { echo "gc unlocked the dirty tree it must never touch"; return 1; }
+  return 0
+}
+
 # --- session-init: the SessionStart gc pass (1.4.0) -------------------------
 
 case_si_gc_line() {
@@ -1790,6 +1848,7 @@ run_case "GC.7   gc outside a repo: exit 0, marker line, nothing created" case_g
 run_case "GC.8   gc reaps a --ff-only integration: main's reflog is the witness" case_gc_ff_only_reaped
 run_case "GC.9   gc keeps a fresh checkout on main's tip: absence from the reflog means in flight" case_gc_fresh_at_tip_kept
 run_case "GC.10  gc fail-safe: an unavailable integration record never reaps" case_gc_no_record_fail_safe
+run_case "GC.11  gc reaps a checkout the published 1.4.0 left locked, reported once" case_gc_locked_upgrade
 run_case "SI.9   session-init runs gc at session start: one summary line, worktrees reaped" case_si_gc_line
 run_case "SI.9b  ORCH_LITE_GC=0 keeps session-init read-only" case_si_gc_kill_switch
 run_case "SI.10  session-init outside a repo injects no gc line" case_si_gc_not_a_repo

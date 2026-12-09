@@ -67,6 +67,16 @@
   against `main` now passes, so `./scripts/orch-lite --help` runs again.
   Version fields unified at 1.4.0 across `.claude-plugin`, `.codex-plugin`
   and `.qoder-plugin` (the last from 1.3.4).
+- **gc reaps the checkouts the previously published build left locked.** That
+  build's `worktree create` marked a live area with
+  `git worktree lock --reason orch-lite`, and git will not remove a locked tree:
+  the classifier reported such a directory as integrated, then failed to reap it,
+  printing `removed <fid> (integrated)` and `could not remove <fid>` in one run.
+  The removal path now releases a pre-existing lock first (a one-time migration
+  affordance for those trees, not the lock lifecycle returning) and still never
+  uses `--force` — a dirty tree is neither unlocked nor touched — while the
+  `removed` line is printed only once the removal actually succeeded.
+  Tests: GC.11.
 
 ### Changed
 - `hooks/hooks.json`: explicit `timeout` 15 on both hook entries;
