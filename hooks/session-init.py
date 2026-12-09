@@ -14,8 +14,14 @@ own location (`__file__`) — zero hardcoded absolute paths. On session start:
 4. Probe `orch-lite doctor` (Health). A non-zero doctor exit with
    argparse-style "invalid choice"/"unrecognized" output means the
    subcommand is absent and the section is skipped silently; an empty
-   output is likewise skipped. The hook writes nothing: 1.3.0 has no state
-   file, so there is no runtime bootstrap at all.
+   output is likewise skipped.
+5. Run `orch-lite worktree gc` and inject its single `gc: ...` summary line,
+   so worktree cleanup is a session event rather than a step the main agent
+   has to remember. This is the only part of SessionStart that touches the
+   repository, and it only ever reaps checkouts git already proves disposable
+   (merged, or clean and past the retention window); a dirty or locked tree is
+   left alone and reported. Outside a repository nothing happens; set
+   `ORCH_LITE_GC=0` to keep the hook read-only.
 
 Fail-soft rendering: a CLI-derived section whose CLI call fails (non-zero
 exit or traceback-shaped output — e.g. the session cwd is unwritable)
@@ -49,6 +55,7 @@ if sys.version_info < (3, 9):
 
 import importlib.util
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -83,6 +90,16 @@ MISSING_CONTRACT = "(contract section missing in SKILL.md)"
 
 # argparse marks a not-yet-existing subcommand with these strings.
 DOCTOR_ABSENT_MARKERS = ("invalid choice", "unrecognized")
+
+# Worktree gc pass (session-start janitor). Short deadline: the session must not
+# wait on disk housekeeping, and the CLI itself never blocks longer than its git
+# calls take.
+GC_TIMEOUT = 8
+# Escape hatch: ORCH_LITE_GC=0 (also `false`/`off`/`no`) makes the hook purely
+# observational again. The gc pass is the one part of SessionStart that changes
+# the repository, so the test suite runs the hook against real checkouts with it
+# off, and a user who wants a read-only session can set it too.
+GC_OFF_VALUES = ("0", "false", "off", "no")
 
 # Traceback machinery words that must never reach the payload (an unwritable
 # cwd once injected a raw PermissionError traceback via the CLI's stderr).
@@ -212,6 +229,49 @@ def health_section() -> str:
     return _render_cli("Health", ["doctor"], "", code, out)
 
 
+def gc_disabled() -> bool:
+    """True when the operator switched the session-start gc pass off
+    (`ORCH_LITE_GC=0`): the hook then stays purely observational."""
+    try:
+        return os.environ.get("ORCH_LITE_GC", "").strip().lower() in GC_OFF_VALUES
+    except Exception:
+        return False
+
+
+def gc_section() -> str:
+    """The worktree cleanup pass — exactly ONE line of session context.
+
+    This is where the manual T2 step used to live: instead of asking the model
+    to remember `worktree remove`, the hook runs `orch-lite worktree gc` (which
+    reaps merged and abandoned checkouts, never a dirty one, never a branch) and
+    injects the single `gc: ...` summary line the command ends with.
+
+    Fail-soft by construction: a shorter timeout than the doctor probe, a
+    subcommand that may not exist on an older install, and any exception at all
+    degrade to at most one human line. SessionStart must not break because a
+    janitor ran.
+    """
+    if gc_disabled():
+        return ""
+    try:
+        code, out = run_cli(["worktree", "gc"], timeout=GC_TIMEOUT)
+    except Exception as exc:  # run_cli is already exception-proof
+        return "gc: skipped (hook error: %s)" % exc
+    text = (out or "").strip()
+    if not text:
+        return ""
+    if "(gc: not a repo)" in text:
+        return ""  # a session that is not in a repository has nothing to reap
+    if code != 0 and any(marker in text for marker in DOCTOR_ABSENT_MARKERS):
+        return ""  # an install without the gc subcommand stays silent
+    for line in reversed(text.splitlines()):
+        if line.startswith("gc: "):
+            return line  # the CLI's own one-line summary, verbatim
+    if code != 0:
+        return "gc: skipped (%s)" % _failure_detail(text, code)
+    return ""
+
+
 def extract_contract(heading_prefix: str, lines: List[str]) -> str:
     """Extract one section (heading → next '---' / '## ') from `lines` verbatim.
 
@@ -251,8 +311,9 @@ def build_context() -> str:
     """Assemble the single additionalContext payload (compact).
 
     Attention-critical content first: the SKILL.md contract sections (iron
-    rules, routing, dispatch) open the payload, the gate notice follows, and
-    the doctor Health probe (read-only; the hook writes nothing) closes it.
+    rules, routing, dispatch) open the payload, the gate notice follows, the
+    doctor Health probe comes next, and the one-line worktree gc summary closes
+    it — the observations last, because they are read-only context, not rules.
     """
     parts = ["[orch-lite]"]
     for label, section in contract_sections():
@@ -261,6 +322,9 @@ def build_context() -> str:
     health = health_section()
     if health:
         parts.append(health)
+    gc_line = gc_section()
+    if gc_line:
+        parts.append(gc_line)
     return "\n\n".join(parts)
 
 

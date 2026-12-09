@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # tests/run.sh — executable counterpart of the manual matrix in tests/hooks.md.
 #
-# Self-contained: no network, no writes outside mktemp -d sandboxes (1.3.0 has
-# no state file at all; session-init writes nothing and doctor is a pure read,
-# so running session-init inside the repo is side-effect free).
+# Self-contained: no network, no writes outside mktemp -d sandboxes. From 1.5.0
+# session-init also runs the worktree gc pass, which DOES reap checkouts — so the
+# harness switches it off globally (below) and only the GC/SI.9 cases re-enable
+# it inside a sandbox. doctor stays a pure read everywhere.
 #
 # Git discovery is ceiling-restricted so the sandboxes are HERMETIC: a repo at
 # an ancestor of $TMPDIR (e.g. a stray /tmp/.git left by an init run whose cwd
@@ -11,6 +12,9 @@
 # is what broke 3.1 ("git not bootstrapped": init saw /tmp's repo and skipped
 # bootstrapping). The ceiling dir itself is excluded from the upward walk.
 export GIT_CEILING_DIRECTORIES="${TMPDIR:-/tmp}"
+# Global kill switch for the session-start janitor (see hooks/session-init.py
+# gc_disabled). A case that wants the real pass sets ORCH_LITE_GC=1 itself.
+export ORCH_LITE_GC=0
 #
 # dispatch-validate is asserted against ZCode's real hook contract (v4):
 # pass = exit 0 with EMPTY stdout; deny = exit 2 with the reason on STDERR;
@@ -499,7 +503,9 @@ case_3_6() {
 case_3_5() {
   # Byte-identity: all three SKILL.md contract segments in the hook payload
   # match the corresponding SKILL.md slices (mirrors tests/hooks.md 3.5).
-  # Runs in the repo — session-init is idempotent/read-only there by design.
+  # Runs in the repo — safe because the harness exports ORCH_LITE_GC=0, so the
+  # session-start janitor stays off (with it on, this case would reap real
+  # checkouts, which is exactly what the kill switch exists to prevent).
   local json
   json="$(printf '{}' | python3 hooks/session-init.py)" || return 1
   python3 - "$json" "$SKILL_MD" <<'PY'
@@ -671,16 +677,24 @@ case_doctor() {
   grep -q "Merged feature branches" <<< "$out" || { echo "(b) expected the merged-branch state"; return 1; }
 
   # (c) stale: a worktree whose feature branch is already merged into main
-  # (git-native stale check: git worktree list + merged-branch state)
+  # (git-native stale check: git worktree list + merged-branch state). The
+  # merge is done with --keep: since 1.5.0 a plain `worktree merge` REAPES the
+  # checkout, so a stale worktree only exists when someone kept it (or merged
+  # by hand) — which is exactly the state doctor must still report, and the
+  # line now points at gc instead of at a manual `worktree remove` step.
   dir="$(wt_repo)" || return 1
   wt_cli "$dir" worktree create --feature-id login-fix >/dev/null || return 1
   printf 'work\n' > "$dir/.worktrees/login-fix/work.txt"
   git -C "$dir/.worktrees/login-fix" add work.txt || return 1
   git -C "$dir/.worktrees/login-fix" -c user.name=login-fix -c user.email=login-fix@local commit -q -m work || return 1
-  wt_cli "$dir" worktree merge --feature-id login-fix >/dev/null || return 1
+  wt_cli "$dir" worktree merge --feature-id login-fix --keep >/dev/null || return 1
   out="$(cd "$dir" && python3 "$SKILL_DIR/scripts/orch-lite" doctor)" || { echo "doctor exited non-zero"; return 1; }
   printf '%s\n' "$out"
   grep -q "stale: login-fix (feature/login-fix is merged into main" <<< "$out" || { echo "(c) expected stale finding for the merged worktree"; return 1; }
+  if grep -q "run: worktree remove" <<< "$out"; then
+    echo "(c) doctor must not suggest a manual worktree remove now that gc reaps it"
+    return 1
+  fi
 }
 
 case_doctor_slug_author() {
@@ -827,6 +841,383 @@ case_wt_merge() {
   grep -q "Merged feature/login-fix into main" <<< "$out" || { echo "merged line missing: $out"; return 1; }
   git -C "$d" rev-parse -q --verify refs/heads/feature/login-fix >/dev/null || { echo "branch must be kept after merge"; return 1; }
   [ "$(git -C "$d" show main:work.txt 2>/dev/null)" = "work" ] || { echo "merge content missing on main"; return 1; }
+  # 1.5.0: integrating is the moment the checkout stops being needed
+  grep -q "Worktree reaped (integrated)" <<< "$out" || { echo "merge did not reap the worktree: $out"; return 1; }
+  [ ! -d "$d/.worktrees/login-fix" ] || { echo "the integrated worktree is still on disk"; return 1; }
+}
+
+case_wt_merge_keep() {
+  # --keep retains the checkout (continued work on the same feature)
+  local d out
+  d="$(wt_repo)" || return 1
+  wt_cli "$d" worktree create --feature-id login-fix >/dev/null || return 1
+  printf 'work\n' > "$d/.worktrees/login-fix/work.txt"
+  git -C "$d/.worktrees/login-fix" add work.txt || return 1
+  git -C "$d/.worktrees/login-fix" -c user.name=login-fix -c user.email=f@l commit -q -m "work" || return 1
+  out="$(wt_cli "$d" worktree merge --feature-id login-fix --keep)" || { echo "merge --keep failed: $out"; return 1; }
+  grep -q "Worktree kept (--keep)" <<< "$out" || { echo "--keep line missing: $out"; return 1; }
+  [ -d "$d/.worktrees/login-fix" ] || { echo "--keep must leave the worktree in place"; return 1; }
+}
+
+case_wt_merge_dirty_kept() {
+  # dirty => never touched: a merge of the branch must NOT throw away
+  # uncommitted work sitting in the checkout
+  local d out
+  d="$(wt_repo)" || return 1
+  wt_cli "$d" worktree create --feature-id login-fix >/dev/null || return 1
+  printf 'work\n' > "$d/.worktrees/login-fix/work.txt"
+  git -C "$d/.worktrees/login-fix" add work.txt || return 1
+  git -C "$d/.worktrees/login-fix" -c user.name=login-fix -c user.email=f@l commit -q -m "work" || return 1
+  printf 'scratch\n' > "$d/.worktrees/login-fix/scratch.txt"
+  out="$(wt_cli "$d" worktree merge --feature-id login-fix)" || { echo "merge failed: $out"; return 1; }
+  grep -q "Worktree kept: .*uncommitted change" <<< "$out" || { echo "dirty-keep line missing: $out"; return 1; }
+  [ -f "$d/.worktrees/login-fix/scratch.txt" ] || { echo "the uncommitted file was destroyed"; return 1; }
+}
+
+case_wt_create_locks() {
+  # create is the moment the checkout is KNOWN to be live -> lock it. gc reads
+  # the lock instead of guessing from timestamps.
+  local d out
+  d="$(wt_repo)" || return 1
+  out="$(wt_cli "$d" worktree create --feature-id login-fix)" || { echo "create failed: $out"; return 1; }
+  grep -q "lock:" <<< "$out" || { echo "create did not report the lock: $out"; return 1; }
+  git -C "$d" worktree list --porcelain | grep -q "^locked" \
+    || { echo "the new worktree is not locked in git"; return 1; }
+  # reuse re-locks (a re-dispatch makes an old area live again)
+  wt_cli "$d" worktree gc >/dev/null || return 1
+  out="$(wt_cli "$d" worktree create --feature-id login-fix)" || return 1
+  grep -q "locked (gc keeps it while live)" <<< "$out" \
+    || { echo "reuse did not re-lock: $out"; return 1; }
+}
+
+case_wt_remove_unlocks() {
+  # git refuses to remove a locked worktree, so remove must unlock first
+  local d out
+  d="$(wt_repo)" || return 1
+  wt_cli "$d" worktree create --feature-id login-fix >/dev/null || return 1
+  git -C "$d" worktree remove ".worktrees/login-fix" >/dev/null 2>&1 && {
+    echo "git accepted a removal of a locked worktree — the lock is not being taken"; return 1; }
+  out="$(wt_cli "$d" worktree remove --feature-id login-fix)" || { echo "remove failed: $out"; return 1; }
+  [ ! -d "$d/.worktrees/login-fix" ] || { echo "worktree dir still present"; return 1; }
+  git -C "$d" rev-parse -q --verify refs/heads/feature/login-fix >/dev/null || { echo "branch must be kept"; return 1; }
+}
+
+# --- worktree gc: the classifier (1.5.0) -----------------------------------
+# One sandbox carrying every class the classifier can produce, built once per
+# case (mktemp -d, thrown away by the trap):
+#   g-merged   clean + feature/g-merged merged into main   -> removed
+#   g-dirty    uncommitted file                             -> kept, never touched
+#   g-live     clean, unmerged, LOCKED, recent              -> kept (locked)
+#   g-aged     clean, unmerged, NO lock, 40d old            -> removed (aged)
+#   g-waiting  clean, unmerged, NO lock, recent             -> kept (waiting)
+#   g-stale    clean, unmerged, LOCKED, 40d old             -> reported, never unlocked
+#   g-stray    a directory git does not know                -> kept
+
+gc_repo() {  # echo a sandbox repo holding every gc class
+  local d old
+  d="$(wt_repo)" || return 1
+  old="2020-01-01T00:00:00 +0000"
+
+  # merged + clean: its one commit is reachable from main
+  wt_cli "$d" worktree create --feature-id g-merged >/dev/null || return 1
+  printf 'integrated\n' > "$d/.worktrees/g-merged/a.txt" || return 1
+  git -C "$d/.worktrees/g-merged" add a.txt || return 1
+  git -C "$d/.worktrees/g-merged" -c user.name=g-merged -c user.email=g@l commit -q -m "integrated work" || return 1
+  ( cd "$d" && git -c user.name=t -c user.email=t@l merge -q --no-ff feature/g-merged -m "Merge feature/g-merged into main" ) || return 1
+
+  # dirty: a real commit (so the branch is unmerged) plus uncommitted work
+  wt_cli "$d" worktree create --feature-id g-dirty >/dev/null || return 1
+  printf 'committed\n' > "$d/.worktrees/g-dirty/a.txt" || return 1
+  git -C "$d/.worktrees/g-dirty" add a.txt || return 1
+  git -C "$d/.worktrees/g-dirty" -c user.name=g-dirty -c user.email=g@l commit -q -m "dirty feature work" || return 1
+  printf 'scratch\n' > "$d/.worktrees/g-dirty/scratch.txt" || return 1
+
+  # locked live: clean, unmerged, lock held by orch-lite
+  wt_cli "$d" worktree create --feature-id g-live >/dev/null || return 1
+  printf 'live\n' > "$d/.worktrees/g-live/a.txt" || return 1
+  git -C "$d/.worktrees/g-live" add a.txt || return 1
+  git -C "$d/.worktrees/g-live" -c user.name=g-live -c user.email=g@l commit -q -m "live work" || return 1
+
+  # aged: clean, unmerged, NO lock, last commit 20+ years old
+  wt_cli "$d" worktree create --feature-id g-aged >/dev/null || return 1
+  printf 'abandoned\n' > "$d/.worktrees/g-aged/b.txt" || return 1
+  git -C "$d/.worktrees/g-aged" add b.txt || return 1
+  GIT_AUTHOR_DATE="$old" GIT_COMMITTER_DATE="$old" \
+    git -C "$d/.worktrees/g-aged" -c user.name=g-aged -c user.email=g@l commit -q -m "abandoned" || return 1
+  git -C "$d" worktree unlock .worktrees/g-aged || return 1
+
+  # waiting: clean, unmerged, NO lock, recent
+  wt_cli "$d" worktree create --feature-id g-waiting >/dev/null || return 1
+  printf 'recent\n' > "$d/.worktrees/g-waiting/c.txt" || return 1
+  git -C "$d/.worktrees/g-waiting" add c.txt || return 1
+  git -C "$d/.worktrees/g-waiting" -c user.name=g-waiting -c user.email=g@l commit -q -m "recent" || return 1
+  git -C "$d" worktree unlock .worktrees/g-waiting || return 1
+
+  # stale-locked: locked like a live area, but no commit for GC_STALE_LOCK_DAYS
+  wt_cli "$d" worktree create --feature-id g-stale >/dev/null || return 1
+  printf 'old but locked\n' > "$d/.worktrees/g-stale/e.txt" || return 1
+  git -C "$d/.worktrees/g-stale" add e.txt || return 1
+  GIT_AUTHOR_DATE="$old" GIT_COMMITTER_DATE="$old" \
+    git -C "$d/.worktrees/g-stale" -c user.name=g-stale -c user.email=g@l commit -q -m "old but locked" || return 1
+
+  # a directory git does not know about
+  mkdir -p "$d/.worktrees/g-stray" || return 1
+  printf '%s\n' "$d"
+}
+
+# Every branch a case must still be able to see after a pass.
+gc_branches() { git -C "$1" branch --list 'feature/*' --format='%(refname:short)'; }
+
+case_gc_dry_run() {
+  # The classification of all six classes, and NOTHING changes: dirs, branches,
+  # tags and locks are all still there after --dry-run.
+  local d out before
+  d="$(gc_repo)" || return 1
+  before="$(cd "$d" && git worktree list --porcelain | grep -c '^locked')"
+  out="$(wt_cli "$d" worktree gc --dry-run)" || { echo "gc --dry-run exited non-zero: $out"; return 1; }
+  printf '%s\n' "$out"
+  grep -q "would remove g-merged (merged)" <<< "$out" || { echo "merged+clean not classified as removable"; return 1; }
+  grep -q "would keep g-dirty (dirty)" <<< "$out" || { echo "dirty not kept"; return 1; }
+  grep -q "would keep g-live (locked)" <<< "$out" || { echo "locked live worktree not kept"; return 1; }
+  grep -q "aged g-aged (would remove)" <<< "$out" || { echo "lockless aged worktree not classified"; return 1; }
+  grep -q "waiting g-waiting" <<< "$out" || { echo "recent lockless worktree not waiting"; return 1; }
+  grep -q "stale-locked g-stale" <<< "$out" || { echo "stale lock not reported"; return 1; }
+  grep -q "would keep g-stray (not a git worktree)" <<< "$out" || { echo "stray directory not reported"; return 1; }
+  [ "$(cd "$d" && git worktree list --porcelain | grep -c '^locked')" = "$before" ] \
+    || { echo "--dry-run changed the locks"; return 1; }
+  [ -d "$d/.worktrees/g-merged" ] && [ -d "$d/.worktrees/g-aged" ] \
+    || { echo "--dry-run removed a worktree"; return 1; }
+  [ "$(gc_branches "$d" | wc -l)" -eq 6 ] || { echo "--dry-run deleted a branch: $(gc_branches "$d")"; return 1; }
+  [ -z "$(git -C "$d" tag --list)" ] || { echo "--dry-run created a tag"; return 1; }
+}
+
+case_gc_removes_only_disposable() {
+  # The real pass: merged+clean and lockless-aged go, everything with uncommitted
+  # work or a lock stays, NO branch is ever deleted without --branches, and the
+  # pass always ends with `git worktree prune`.
+  local d out
+  d="$(gc_repo)" || return 1
+  out="$(wt_cli "$d" worktree gc)" || { echo "gc exited non-zero: $out"; return 1; }
+  printf '%s\n' "$out"
+  [ ! -d "$d/.worktrees/g-merged" ] || { echo "the merged worktree survived"; return 1; }
+  [ ! -d "$d/.worktrees/g-aged" ] || { echo "the aged worktree survived"; return 1; }
+  [ -d "$d/.worktrees/g-dirty" ] || { echo "gc removed a DIRTY worktree — the one rule it must never break"; return 1; }
+  [ -f "$d/.worktrees/g-dirty/scratch.txt" ] || { echo "gc discarded uncommitted work"; return 1; }
+  [ -d "$d/.worktrees/g-live" ] || { echo "gc removed a locked (live) worktree"; return 1; }
+  [ -d "$d/.worktrees/g-waiting" ] || { echo "gc removed a recent worktree inside the retention window"; return 1; }
+  [ -d "$d/.worktrees/g-stale" ] || { echo "gc auto-unlocked a stale lock"; return 1; }
+  git -C "$d" worktree list --porcelain | grep -A3 'g-stale' | grep -q '^locked' \
+    || { echo "the stale lock was lifted; a human must decide that"; return 1; }
+  [ -d "$d/.worktrees/g-stray" ] || { echo "gc deleted a directory git does not own"; return 1; }
+  grep -q "^  prune:" <<< "$out" || { echo "gc did not end with a prune step: $out"; return 1; }
+  grep -Eq "^gc: " <<< "$(tail -n 1 <<< "$out")" || { echo "last line is not the gc summary"; return 1; }
+  # never a branch, never a tag, without --branches
+  [ "$(gc_branches "$d" | wc -l)" -eq 6 ] || { echo "gc deleted a branch without --branches: $(gc_branches "$d")"; return 1; }
+  [ -z "$(git -C "$d" tag --list)" ] || { echo "gc created tags without --branches"; return 1; }
+  grep -q "unarchived — run: scripts/orch-lite worktree gc --branches" <<< "$out" \
+    || { echo "summary does not offer the opt-in branch pass"; return 1; }
+}
+
+case_gc_retention_window() {
+  # --older-than moves the window: at 0 days the lockless worktrees go, at
+  # 3650 days even a 40-year-old one stays.
+  local d out
+  d="$(gc_repo)" || return 1
+  out="$(wt_cli "$d" worktree gc --dry-run --older-than 0)" || return 1
+  grep -q "aged g-waiting (would remove)" <<< "$out" || { echo "--older-than 0 must age out the recent lockless worktree"; return 1; }
+  grep -q "would keep g-live (locked)" <<< "$out" || { echo "--older-than 0 must still keep a LOCKED worktree"; return 1; }
+  grep -q "would remove g-merged (merged)" <<< "$out" || { echo "--older-than 0 must still reap a merged tree"; return 1; }
+  d="$(gc_repo)" || return 1
+  out="$(wt_cli "$d" worktree gc --dry-run --older-than 3650)" || return 1
+  grep -q "waiting g-aged" <<< "$out" || { echo "a window of 3650 days must leave the aged worktree waiting"; return 1; }
+}
+
+case_gc_branches() {
+  # --branches is the only path that deletes a branch, and it never deletes one
+  # that is not merged or that still has a live checkout: the commits stay
+  # reachable through the annotated tag (reuse-first: `git log archive/<fid>`).
+  local d out before tip
+  d="$(gc_repo)" || return 1
+  before="$(gc_branches "$d" | wc -l)"
+  tip="$(git -C "$d" rev-parse feature/g-merged)" || return 1
+  out="$(wt_cli "$d" worktree gc --dry-run --branches)" || return 1
+  printf '%s\n' "$out"
+  [ "$(gc_branches "$d" | wc -l)" -eq "$before" ] || { echo "dry-run --branches deleted a branch"; return 1; }
+  [ -z "$(git -C "$d" tag --list)" ] || { echo "dry-run --branches created a tag"; return 1; }
+
+  out="$(wt_cli "$d" worktree gc --branches)" || { echo "gc --branches failed: $out"; return 1; }
+  printf '%s\n' "$out"
+  git -C "$d" rev-parse -q --verify refs/tags/archive/g-merged >/dev/null \
+    || { echo "the merged branch was not tagged"; return 1; }
+  [ "$(git -C "$d" rev-parse "archive/g-merged^{commit}")" = "$tip" ] \
+    || { echo "archive/g-merged does not carry the branch tip — the history is not preserved"; return 1; }
+  git -C "$d" rev-parse -q --verify refs/heads/feature/g-merged >/dev/null \
+    && { echo "the archived branch was not deleted"; return 1; }
+  # unmerged branches survive untouched
+  for keep in g-dirty g-live g-aged g-waiting g-stale; do
+    git -C "$d" rev-parse -q --verify "refs/heads/feature/$keep" >/dev/null \
+      || { echo "gc --branches deleted the unmerged feature/$keep"; return 1; }
+    if grep -q "archived ${keep} " <<< "$out"; then
+      echo "gc --branches archived the unmerged feature/$keep"; return 1
+    fi
+  done
+  grep -q "archived g-merged -> archive/g-merged" <<< "$out" || { echo "archive report line missing"; return 1; }
+  grep -q "branches archived 1" <<< "$out" || { echo "summary lacks the archived count"; return 1; }
+}
+
+case_gc_stray_prune() {
+  # A worktree directory deleted by hand leaves a stale registration; gc's prune
+  # step clears it, the branch survives, and a LOCKED registration is left alone
+  # (git refuses to prune a lock it did not lift).
+  local d out
+  d="$(gc_repo)" || return 1
+  rm -rf "$d/.worktrees/g-waiting" || return 1
+  out="$(wt_cli "$d" worktree gc)" || { echo "gc failed after a manual rm -rf: $out"; return 1; }
+  printf '%s\n' "$out"
+  grep -q "prune: " <<< "$out" || { echo "no prune line"; return 1; }
+  grep -q "registration" <<< "$out" || { echo "the stale registration was not pruned: $out"; return 1; }
+  git -C "$d" worktree list | grep -q 'g-waiting' && { echo "the pruned worktree is still listed"; return 1; }
+  # and the branch it carried is intact
+  git -C "$d" rev-parse -q --verify refs/heads/feature/g-waiting >/dev/null \
+    || { echo "pruning must never take the branch with it"; return 1; }
+  git -C "$d" worktree list --porcelain | grep -q 'g-live' \
+    || { echo "the locked registration disappeared from git's list"; return 1; }
+}
+
+case_gc_doctor_agree() {
+  # The two views come from ONE classifier: what doctor reports as reappable is
+  # exactly what gc classifies as removable, and neither suggests a manual
+  # `worktree remove` any more.
+  local d doc dry out2
+  d="$(gc_repo)" || return 1
+  doc="$(wt_cli "$d" doctor)" || return 1
+  dry="$(wt_cli "$d" worktree gc --dry-run)" || return 1
+  printf 'doctor:\n%s\ngc:\n%s\n' "$doc" "$dry"
+  grep -q "stale: g-merged (feature/g-merged is merged into main" <<< "$doc" || { echo "doctor: merged worktree not reported"; return 1; }
+  grep -q "dirty: g-dirty" <<< "$doc" || { echo "doctor: dirty worktree not reported"; return 1; }
+  grep -q "aged: g-aged" <<< "$doc" || { echo "doctor: aged worktree not reported"; return 1; }
+  grep -q "stale-locked: g-stale" <<< "$doc" || { echo "doctor: stale lock not reported"; return 1; }
+  if grep -q "run: worktree remove" <<< "$doc"; then
+    echo "doctor still tells the main agent to remove worktrees by hand"; return 1
+  fi
+  for fid in g-merged g-aged; do
+    grep -Eq "(would remove ${fid}|aged ${fid} \(would remove\))" <<< "$dry" \
+      || { echo "gc does not class $fid as removable, but doctor does"; return 1; }
+  done
+  for fid in g-dirty g-live g-waiting g-stale; do
+    if grep -Eq "(would remove ${fid}|aged ${fid} \(would remove\))" <<< "$dry"; then
+      echo "gc would remove $fid, which doctor keeps"; return 1
+    fi
+  done
+  # a brand-new area is live, not integrated: create + gc must not eat the child's
+  # workspace before its first commit
+  wt_cli "$d" worktree create --feature-id g-fresh >/dev/null || return 1
+  dry="$(wt_cli "$d" worktree gc --dry-run)" || return 1
+  grep -q "would keep g-fresh (locked)" <<< "$dry" \
+    || { echo "gc treats a brand-new (empty) live area as merged: $dry"; return 1; }
+  out2="$(wt_cli "$d" worktree gc)" || return 1
+  [ -d "$d/.worktrees/g-fresh" ] || { echo "gc reaped a live, not-yet-committed area: $out2"; return 1; }
+  return 0
+}
+
+case_gc_outside_repo() {
+  # Not a repo: a parenthesised marker (the hook keys on it to skip injection),
+  # exit 0, and nothing created.
+  local d out rc=0
+  d="$(mktemp -d)" || return 1
+  TMP_DIRS+=("$d")
+  out="$(cd "$d" && python3 "$SKILL_DIR/scripts/orch-lite" worktree gc)" || rc=$?
+  [ "$rc" -eq 0 ] || { echo "gc outside a repo must exit 0, got $rc: $out"; return 1; }
+  grep -q "^(gc: not a repo)" <<< "$out" || { echo "expected the (gc: not a repo) marker, got: $out"; return 1; }
+  [ -z "$(ls -A "$d")" ] || { echo "gc created something outside a repo: $(ls -A "$d")"; return 1; }
+}
+
+# --- session-init: the SessionStart gc pass (1.5.0) -------------------------
+
+case_si_gc_line() {
+  # One summary line, injected verbatim, and the merged checkout really is
+  # reaped by the hook: this is the enforcement that replaced the T2 rule.
+  local d json
+  d="$(gc_repo)" || return 1
+  json="$(cd "$d" && printf '{}' | env ORCH_LITE_GC=1 python3 "$SKILL_DIR/hooks/session-init.py")" || return 1
+  python3 - "$json" "$d" <<'PY'
+import json, pathlib, sys
+ctx = json.loads(sys.argv[1])["additionalContext"]
+lines = [l for l in ctx.splitlines() if l.startswith("gc: ")]
+assert len(lines) == 1, f"expected exactly one gc summary line, got {len(lines)}: {lines}"
+line = lines[0]
+assert "merged" in line, f"summary does not mention the merged reaping: {line}"
+assert "kept 1 (dirty)" in line, f"summary lost the dirty worktree: {line}"
+assert "gc --branches" in line, f"summary does not offer the branch pass: {line}"
+d = sys.argv[2]
+assert not pathlib.Path(d, ".worktrees", "g-merged").exists(), "the hook did not reap the merged worktree"
+assert pathlib.Path(d, ".worktrees", "g-dirty", "scratch.txt").exists(), "the hook destroyed uncommitted work"
+assert pathlib.Path(d, ".worktrees", "g-live").exists(), "the hook reaped a live (locked) checkout"
+PY
+}
+
+case_si_gc_not_a_repo() {
+  # Outside a repository the CLI prints the parenthesised marker; the hook must
+  # inject NO gc line (a random session start is not a place to advertise it).
+  local d json
+  d="$(mktemp -d)" || return 1
+  TMP_DIRS+=("$d")
+  json="$(cd "$d" && printf '{}' | env ORCH_LITE_GC=1 python3 "$SKILL_DIR/hooks/session-init.py")" || return 1
+  printf '%s\n' "$json" | python3 -c '
+import json, sys
+ctx = json.load(sys.stdin)["additionalContext"]
+gc = [l for l in ctx.splitlines() if l.startswith("gc: ")]
+assert not gc, f"a gc line leaked into a non-repo session: {gc}"
+assert "not a repo" in ctx, "the Health section should still degrade to its marker"
+'
+}
+
+case_si_gc_kill_switch() {
+  # ORCH_LITE_GC=0 (what the harness exports globally) keeps the hook purely
+  # observational even inside a repo full of reapable checkouts — the reason the
+  # suite can run session-init against the real tree at all.
+  local d json
+  d="$(gc_repo)" || return 1
+  json="$(cd "$d" && printf '{}' | env ORCH_LITE_GC=0 python3 "$SKILL_DIR/hooks/session-init.py")" || return 1
+  python3 - "$json" "$d" <<'PY'
+import json, pathlib, sys
+ctx = json.loads(sys.argv[1])["additionalContext"]
+gc = [l for l in ctx.splitlines() if l.startswith("gc: ")]
+assert not gc, f"the kill switch did not silence the gc line: {gc}"
+d = sys.argv[2]
+assert pathlib.Path(d, ".worktrees", "g-merged").exists(), "a disabled gc pass still removed a worktree"
+PY
+}
+
+case_si_gc_crash() {
+  # A gc pass that explodes must not break SessionStart: the CLI is patched to
+  # raise inside gc, and the payload must still be one valid JSON object with
+  # the contract sections intact and a single human note where gc reported.
+  local d json
+  d="$(fresh_copy)" || return 1
+  python3 - "$d/scripts/orch-lite" <<'PY'
+import sys
+path = sys.argv[1]
+src = open(path).read()
+needle = "    older_than = max(0, int(args.older_than))"
+assert needle in src, "gc body anchor moved; update this case"
+open(path, "w").write(src.replace(needle, '    raise RuntimeError("injected gc crash")\n' + needle, 1))
+PY
+  # The copy has to BE a repository: gc returns before classifying anything
+  # outside one, and the injected raise sits past that guard.
+  ( cd "$d" && git init -q . && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m base ) || return 1
+  json="$(cd "$d" && printf '{}' | env ORCH_LITE_GC=1 python3 hooks/session-init.py)" || return 1
+  python3 - "$json" <<'PY'
+import json, sys
+raw = sys.argv[1]
+ctx = json.loads(raw)["additionalContext"]
+assert "[orch-lite]" in ctx
+assert "Request Routing" in ctx, "a gc crash must not take the contract sections with it"
+assert "Traceback" not in ctx and 'File "' not in ctx, "a traceback reached the payload"
+gc = [l for l in ctx.splitlines() if l.startswith("gc: ")]
+assert len(gc) == 1, f"expected exactly one human gc note, got {gc}"
+assert "skipped" in gc[0], f"the crash note is not a human line: {gc[0]}"
+PY
 }
 
 # --- CLI: `repo` — the code-enforced git-init rules ---
@@ -1260,7 +1651,22 @@ run_case "WT.2   worktree create: idempotent reuse (reused + real path + note)" 
 run_case "WT.3   worktree create: branch checked out elsewhere -> feature busy" case_wt_create_busy
 run_case "WT.4   worktree list: grouped rows, clean/dirty (pure git)" case_wt_list
 run_case "WT.5   worktree remove: refuses dirty, --force removes, branch kept" case_wt_remove
-run_case "WT.6   worktree merge: clean merge into main, branch kept" case_wt_merge
+run_case "WT.6   worktree merge: clean merge into main, branch kept, worktree reaped" case_wt_merge
+run_case "WT.6b  worktree merge --keep: branch kept, checkout kept" case_wt_merge_keep
+run_case "WT.6c  worktree merge on a dirty checkout: uncommitted work survives" case_wt_merge_dirty_kept
+run_case "WT.10  worktree create locks the checkout (gc reads the lock)" case_wt_create_locks
+run_case "WT.11  worktree remove unlocks first (git refuses a locked removal)" case_wt_remove_unlocks
+run_case "GC.1   gc --dry-run: every class classified, nothing changes" case_gc_dry_run
+run_case "GC.2   gc: merged+aged reaped, dirty/locked/waiting/stale kept, no branch deleted, ends with prune" case_gc_removes_only_disposable
+run_case "GC.3   gc --older-than moves the retention window (lockless only)" case_gc_retention_window
+run_case "GC.4   gc --branches: merged branch -> archive/<fid> tag + delete, opt-in only" case_gc_branches
+run_case "GC.5   gc prunes a hand-deleted checkout registration, branch untouched" case_gc_stray_prune
+run_case "GC.6   doctor and gc agree (one classifier) and no manual-remove advice" case_gc_doctor_agree
+run_case "GC.7   gc outside a repo: exit 0, marker line, nothing created" case_gc_outside_repo
+run_case "SI.9   session-init runs gc at session start: one summary line, worktrees reaped" case_si_gc_line
+run_case "SI.9b  ORCH_LITE_GC=0 keeps session-init read-only" case_si_gc_kill_switch
+run_case "SI.10  session-init outside a repo injects no gc line" case_si_gc_not_a_repo
+run_case "SI.11  a crashing gc pass cannot break session-init" case_si_gc_crash
 run_case "WT.7   CLI from a repo subdirectory resolves the repo root" case_wt_subdir_root
 run_case "WT.8   CLI outside any repo: explicit error, nothing created" case_wt_outside_repo
 run_case "WT.9   worktree preparation failure: non-zero, primary tree untouched" case_wt_prepare_failure

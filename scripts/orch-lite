@@ -3,12 +3,12 @@
 # not an importable module -- keep the 100755 exec bit (see .gitattributes: sync tools
 # have stripped it, plus rewritten CRLF, and killed every hook).
 """
-Orch-lite CLI Tool (1.3.0)
+Orch-lite CLI Tool (1.5.0)
 
 Stateless by design: every fact lives in git (feature/<feature_id> branches,
-git worktree list) or in the conversation. feature_id is the sole key --
-branch feature/<feature_id>, worktree .worktrees/<feature_id>/, git commit
-author (GIT_AUTHOR_NAME=<feature_id>).
+git worktree list, the worktree lock) or in the conversation. feature_id is
+the sole key -- branch feature/<feature_id>, worktree .worktrees/<feature_id>/,
+git commit author (GIT_AUTHOR_NAME=<feature_id>).
 
 Usage:
     orch-lite <command> [options]
@@ -18,13 +18,20 @@ Commands:
                           existing one, initialize only when the project root is
                           unambiguous, never overwrite .gitignore, stop when unclear
     worktree create       Create (or reuse) .worktrees/<feature-id>/ on branch feature/<feature-id>
+                          and LOCK it (the lock is what marks a checkout as live)
     worktree list         List worktrees under .worktrees/, grouped by feature branch
-    worktree remove       Remove a worktree (never deletes the branch)
-    worktree merge        Pre-check with merge-tree, then merge feature/<feature-id> into a branch
-    doctor                Hygiene scan: running version, worktree hygiene (dirty worktrees,
-                          stale worktrees whose feature branch is already merged -- git
-                          worktree list + merged-branch state), feature_id-authored commits
-                          made directly on main (first-parent scan); always exits 0
+    worktree remove       Unlock then remove a worktree (never deletes the branch)
+    worktree merge        Pre-check with merge-tree, merge feature/<feature-id> into a branch,
+                          then remove the (now redundant) worktree unless --keep
+    worktree gc           Reap disposable checkouts by git state: merged+clean and aged
+                          unmerged ones are removed, dirty ones are never touched;
+                          --branches also turns merged branches into archive/<fid> tags;
+                          --dry-run only classifies
+    doctor                Hygiene scan: running version, worktree hygiene (the SAME
+                          classifier gc uses -- dirty worktrees, stale worktrees whose
+                          feature branch is already merged, aged / stale-locked),
+                          feature_id-authored commits made directly on main
+                          (first-parent scan); always exits 0
 """
 
 import sys
@@ -45,6 +52,7 @@ import re
 import argparse
 import json
 import subprocess
+import time
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 
@@ -345,13 +353,31 @@ def repo_command(args):
 
 # ==================== Worktree Commands ====================
 # Layout: .worktrees/<feature_id>/ at the project root; branch feature/<feature_id>.
-# Feature branches are LONG-LIVED: nothing in this CLI ever deletes a branch.
+# Feature branches are LONG-LIVED: nothing in this CLI ever deletes a branch
+# except the explicitly opt-in `worktree gc --branches` (which tags it first).
+# The DIRECTORY is not long-lived: `dirty => never touch it`, `clean =>
+# disposable`, because feature/<feature_id> carries every commit and
+# re-attaching a checkout costs one command. Live-ness is a lock this CLI
+# takes at the moments it knows about (create -> lock, merge/remove ->
+# unlock), never a timestamp guess. Rationale: docs/maintenance.md.
 # merge pre-checks with the legacy 3-arg `git merge-tree <base> <l> <r>` because
 # git 2.34 (the baseline here) has no `merge-tree --write-tree`. NOTE: the legacy
 # form exits 0 even when conflicts exist -- conflicts are only visible in the
 # output, so the clean/conflicted decision is made by parsing, not by exit code.
 
 WORKTREE_BRANCH_PREFIX = "feature/"
+# The lock reason doubles as the marker of an orch-lite-managed checkout.
+WORKTREE_LOCK_REASON = "orch-lite"
+# gc retention window: a clean, UNLOCKED, unmerged worktree older than this is
+# an abandoned experiment, not a live area (live areas carry a lock).
+GC_RETENTION_DAYS = 7
+# A locked worktree with no commit for this long is suspicious, but a lock is a
+# statement a human (or a crashed session) placed on purpose: report, never
+# auto-unlock.
+GC_STALE_LOCK_DAYS = 30
+# `gc --branches` parks a merged branch here before deleting it, so the
+# reuse-first entry point survives the cleanup: `git log archive/<fid>`.
+GC_ARCHIVE_PREFIX = "archive/"
 _MERGE_TREE_FILE_RE = re.compile(r"^\s+(base|our|their|result)\s+(\d{6})\s+([0-9a-f]{4,})\s+(.+?)\s*$")
 
 
@@ -426,6 +452,227 @@ def _registered_worktree_paths() -> Optional[set]:
         except OSError:
             pass
     return paths
+
+
+def _worktree_entries() -> Optional[List[Dict[str, Any]]]:
+    """Every registered worktree as dicts: {path, head, branch, locked, prunable}.
+
+    Parsed from `git worktree list --porcelain` (the only git-native source of
+    the lock flag). Returns None when git itself failed, so callers can tell
+    "no worktrees" apart from "cannot tell" and refuse to act.
+    """
+    code, out = _run_git("worktree", "list", "--porcelain")
+    if code != 0:
+        return None
+    entries: List[Dict[str, Any]] = []
+    current: Optional[Dict[str, Any]] = None
+    for line in out.splitlines():
+        if line.startswith("worktree "):
+            current = {"path": line[len("worktree "):].strip(), "head": "",
+                       "branch": "", "locked": False, "prunable": ""}
+            entries.append(current)
+        elif current is None:
+            continue
+        elif line.startswith("HEAD "):
+            current["head"] = line[len("HEAD "):].strip()
+        elif line.startswith("branch "):
+            current["branch"] = line[len("branch "):].strip()  # refs/heads/<name>
+        elif line == "locked" or line.startswith("locked "):
+            current["locked"] = True
+            current["lock_reason"] = line[len("locked"):].strip()
+        elif line.startswith("prunable"):
+            current["prunable"] = line[len("prunable"):].strip() or "prunable"
+    return entries
+
+
+def _entry_for(path: Path, entries: Optional[List[Dict[str, Any]]]) -> Optional[Dict[str, Any]]:
+    """The registered entry a directory corresponds to, or None (a stray dir).
+
+    Both the raw and the resolved form are compared: git prints the path as
+    registered while PROJECT_ROOT is resolved.
+    """
+    if not entries:
+        return None
+    try:
+        resolved = str(path.resolve())
+    except OSError:
+        resolved = str(path)
+    for entry in entries:
+        if entry["path"] in (str(path), resolved):
+            return entry
+    return None
+
+
+def _lock_worktree(path: Path) -> bool:
+    """`git worktree lock` — the marker that says "this checkout is live".
+
+    Idempotent (locking an already-locked worktree is a no-op for our purpose).
+    Returns True when the worktree ends up locked.
+    """
+    code, out = _run_git("worktree", "lock", str(path), "--reason", WORKTREE_LOCK_REASON)
+    if code != 0 and "already locked" not in out:
+        return False
+    return True
+
+
+def _unlock_worktree(path: Path) -> bool:
+    """Drop our lock. git refuses to remove a locked worktree, so every removal
+    path (explicit `remove`, merge auto-remove, gc) unlocks first. A worktree
+    that was never locked is not an error."""
+    code, out = _run_git("worktree", "unlock", str(path))
+    if code != 0 and "not locked" not in out:
+        return False
+    return True
+
+
+def _ref_age_days(ref: str) -> Optional[int]:
+    """Whole days since the last commit on `ref` (None when it cannot be read).
+
+    The retention window is deliberately coarse: it only ever judges a
+    worktree that carries NO lock, and the clock it reads is the branch's own
+    history, which a merge or a re-checkout cannot reset.
+    """
+    code, out = _run_git("log", "-1", "--format=%ct", ref)
+    if code != 0 or not out.strip():
+        return None
+    try:
+        ts = int(out.splitlines()[0].strip())
+    except ValueError:
+        return None
+    return max(0, int((time.time() - ts) // 86400))
+
+
+def _main_tree_branch() -> str:
+    """Branch checked out in the main working tree ("" for a detached HEAD)."""
+    code, out = _run_git("branch", "--show-current")
+    return out.strip() if code == 0 else ""
+
+
+def _ref_tip(ref: str) -> str:
+    """The commit a ref resolves to, or '' when it does not exist. Read-only."""
+    code, out = _run_git("rev-parse", "-q", "--verify", ref + "^{commit}")
+    return out.strip() if code == 0 else ""
+
+
+def _classify_worktrees(older_than: int = GC_RETENTION_DAYS) -> List[Dict[str, Any]]:
+    """THE single view of every `.worktrees/<fid>/` directory — doctor and gc
+    both read this, so the two can never disagree.
+
+    Read-only: nothing here touches the tree. Each row:
+
+      fid, path, dirty, n_changes, locked, lock_reason, merged, age_days,
+      state  -- 'merged' | 'dirty' | 'locked' | 'aged' | 'waiting' |
+                'stale-locked' | 'unregistered'
+      action -- 'remove' (disposable checkout, branch untouched) | 'keep'
+
+    Rules (docs/maintenance.md): `dirty => never touch it`, `clean =>
+    disposable`. Live-ness is the lock this CLI owns, not a guess; the
+    retention window only speaks for worktrees that carry no lock, and a lock
+    older than GC_STALE_LOCK_DAYS is reported for a human, never removed.
+    A locked checkout whose branch has nothing beyond the primary tree is
+    treated as live-but-empty rather than merged: `create` and the child's
+    first commit must never have a gap where the area can be reaped.
+    """
+    if not WORKTREES_DIR.is_dir():
+        return []
+    entries = _worktree_entries()
+    merged = set(_merged_feature_branches())
+    main_tip = _ref_tip("HEAD")  # the primary tree's commit: 'merged' vs 'empty'
+    rows: List[Dict[str, Any]] = []
+    for child in sorted(WORKTREES_DIR.iterdir()):
+        if not child.is_dir():
+            continue
+        fid = child.name
+        branch = WORKTREE_BRANCH_PREFIX + fid
+        entry = _entry_for(child, entries)
+        scode, sout = _run_git("-C", str(child), "status", "--porcelain")
+        changes = [l for l in sout.splitlines() if l.strip()] if scode == 0 else []
+        row = {
+            "fid": fid,
+            "path": child,
+            "entry": entry,
+            "dirty": scode == 0 and bool(changes),
+            "changes": changes,
+            "locked": bool(entry and entry.get("locked")),
+            "lock_reason": (entry or {}).get("lock_reason", ""),
+            "merged": branch in merged,
+            "age_days": _ref_age_days(branch) if _branch_exists(branch) else None,
+            "state": "",
+            "action": "keep",
+            "detail": "",
+        }
+        if entry is None:
+            # A directory under .worktrees/ that git does not know about is not
+            # ours to delete: it holds files somebody put there.
+            row["state"] = "unregistered"
+            row["detail"] = "not a registered git worktree"
+        elif row["dirty"]:
+            row["state"] = "dirty"
+            row["detail"] = "%d uncommitted change(s)" % len(changes)
+        elif row["merged"] and row["locked"] and main_tip and \
+                _ref_tip(branch) == main_tip:
+            # Not integrated — just EMPTY. A worktree created a minute ago
+            # points at the same commit as the primary tree, so git already
+            # calls its branch "merged" while the child has written nothing.
+            # Reaping that would delete a live workspace between `create` and
+            # the child's first commit, so the lock wins here: merged means
+            # "integrated" only when the branch had something of its own.
+            row["state"] = "locked"
+            row["detail"] = "live checkout, nothing of its own yet (locked by orch-lite)"
+        elif row["merged"]:
+            # The branch is integrated; the checkout is pure noise. (Its commits
+            # are reachable from main, so removing it loses nothing.)
+            row["state"] = "merged"
+            row["action"] = "remove"
+            row["detail"] = "feature/%s is merged into main" % fid
+        elif row["locked"]:
+            age = row["age_days"]
+            if age is not None and age >= GC_STALE_LOCK_DAYS:
+                row["state"] = "stale-locked"
+                row["detail"] = ("locked %d days without a commit; needs a human "
+                                 "decision (never auto-unlocked)" % age)
+            else:
+                row["state"] = "locked"
+                row["detail"] = "live checkout (locked by orch-lite)"
+        elif row["age_days"] is not None and row["age_days"] >= older_than:
+            row["state"] = "aged"
+            row["action"] = "remove"
+            row["detail"] = ("no lock, last commit %dd old (>= %dd retention)"
+                             % (row["age_days"], older_than))
+        else:
+            row["state"] = "waiting"
+            if row["age_days"] is None:
+                row["detail"] = "clean, unmerged, no lock, no readable history"
+            else:
+                row["detail"] = ("clean, unmerged, no lock, last commit %dd old "
+                                 "(< %dd retention)" % (row["age_days"], older_than))
+        rows.append(row)
+    return rows
+
+
+def _prune_worktrees() -> str:
+    """`git worktree prune` — the final step of every gc/merge pass: it clears
+    the registrations of checkouts that were deleted by hand, so the next
+    `worktree create` is not told the branch is checked out somewhere that is
+    gone. Returns a one-line human clause."""
+    code, out = _run_git("worktree", "prune", "--verbose")
+    if code != 0:
+        return "prune: failed (%s)" % (out.splitlines()[-1] if out else "git error")
+    removed = [l for l in out.splitlines() if l.strip()]
+    if not removed:
+        return "prune: nothing stale to remove"
+    return "prune: %d stale registration(s) cleared" % len(removed)
+
+
+def _remove_checkout(path: Path, feature_id: str) -> tuple:
+    """Unlock then `git worktree remove` a CLEAN checkout. Never --force: a
+    dirty tree is the one thing this pass must not touch (the caller is
+    expected to have checked). Returns (ok, message)."""
+    _unlock_worktree(path)
+    code, out = _run_git("worktree", "remove", str(path))
+    if code != 0:
+        return False, "could not remove %s: %s" % (feature_id, out.splitlines()[-1] if out else "git error")
+    return True, "removed %s" % feature_id
 
 
 def _parse_merge_tree_conflicts(out: str):
@@ -504,8 +751,13 @@ def worktree_create(args):
     if wt_dir.exists():
         registered = _registered_worktree_paths() or set()
         if str(wt_dir) in registered or str(wt_dir.resolve()) in registered:
+            # A reused worktree is a live area again: take the lock (idempotent)
+            # so gc keeps it while the child works.
+            lock_note = ("locked (gc keeps it while live)" if _lock_worktree(wt_dir)
+                         else "WARNING: could not lock; gc may treat it as abandoned")
             print(f"reused: {wt_dir.resolve()}")
             print(f"  branch:   {branch} (worktree already exists; nothing created)")
+            print(f"  lock:     {lock_note}")
             print("Note: feature branches are long-lived; never delete the branch when done.")
             return 0
         print(f"Error: worktree directory already exists but is not a registered git worktree: {wt_dir}")
@@ -549,6 +801,15 @@ def worktree_create(args):
     print(f"Worktree created: {wt_dir}")
     print(f"  feature:  {args.feature_id}")
     print(f"  branch:   {branch} ({how})")
+    # Lock the checkout at the moment we KNOW it is live. gc reads this lock to
+    # decide "a child's area" instead of guessing from timestamps, and git itself
+    # refuses to remove a locked worktree -- the lock is the guard, not the hint.
+    if _lock_worktree(wt_dir):
+        print(f"  lock:     {WORKTREE_LOCK_REASON} (gc keeps it while live; "
+              f"`worktree gc` reaps it after integration)")
+    else:
+        print(f"  lock:     WARNING: could not lock this worktree; gc may treat an "
+              f"abandoned one as disposable")
     # A worktree holds the COMMITTED tree only: files that are not committed
     # yet do not exist inside it. The child would find them missing, so the
     # condition is reported here rather than discovered mid-task.
@@ -638,7 +899,11 @@ def worktree_list(args):
 
 
 def worktree_remove(args):
-    """Remove .worktrees/<feature-id>/ (uncommitted changes refuse unless --force). Never touches the branch."""
+    """Unlock then remove .worktrees/<feature-id>/ (uncommitted changes refuse
+    unless --force). Never touches the branch -- the branch is what preserves
+    the work; this only detaches the disposable checkout. gc does this same job
+    automatically at session start, so calling it by hand should be rare.
+    """
     if not _require_git_repo("worktree remove"):
         return 1
 
@@ -658,6 +923,10 @@ def worktree_remove(args):
             print("Refusing to remove. Commit inside the worktree, or pass --force to discard them (the branch is kept either way).")
             return 1
 
+    # git refuses to remove a LOCKED worktree, and create locks every checkout
+    # it makes, so the lock must be dropped here (with --force it is the one
+    # place that discards uncommitted work -- the caller asked for it).
+    _unlock_worktree(wt_dir)
     remove_args = ["worktree", "remove"]
     if args.force:
         remove_args.append("--force")
@@ -755,6 +1024,239 @@ def worktree_merge(args):
         return 1
     print(f"Merged {feature} into {into}")
     print("Branch kept (feature branches are long-lived)")
+
+    # Integration is the moment the checkout stops being needed: the commits are
+    # reachable from <into>, so the directory is disposable. Removing it here is
+    # what keeps the main agent from having to remember a cleanup step.
+    # `--keep` retains it (e.g. to keep working on the same feature).
+    if getattr(args, "keep", False):
+        print("Worktree kept (--keep)")
+        return 0
+    wt_dir = WORKTREES_DIR / args.feature_id
+    if wt_dir.is_dir():
+        scode, sout = _run_git("-C", str(wt_dir), "status", "--porcelain")
+        changes = [l for l in sout.splitlines() if l.strip()] if scode == 0 else ["(status failed)"]
+        if changes:
+            print(f"Worktree kept: {wt_dir} has {len(changes)} uncommitted change(s) "
+                  f"(dirty => never removed; commit or discard inside it, or gc will report it)")
+        else:
+            ok, note = _remove_checkout(wt_dir, args.feature_id)
+            print(("Worktree reaped (integrated): " if ok else "Worktree kept: ") + note)
+    print("Note: nothing else to clean up -- `worktree gc` runs at session start and reaps "
+          "merged or abandoned checkouts (branches are archived only by `gc --branches`).")
+    return 0
+
+
+# ==================== Worktree GC ====================
+# The cleanup that used to be a T2 instruction the model had to remember is a
+# git-state function here: the classifier above decides, this command acts, and
+# the hooks call it (session start + subagent finish). The invariant it exists
+# to protect: a checkout is disposable, a branch is not.
+#
+#   dirty  => never touched, never --force-removed
+#   clean  => removable, because feature/<fid> carries every commit and
+#             `worktree create` re-attaches the checkout in one command
+#   live   => answered by OUR lock (create locks, merge/remove unlocks), never
+#             by guessing from timestamps; the retention window speaks only for
+#             lockless worktrees, and a stale LOCK is reported, not lifted
+
+def _tag_identity_args() -> List[str]:
+    """`-c user.*` overrides ONLY when the environment has no git identity: an
+    annotated archive tag cannot be made without one, and a fresh sandbox (or a
+    host whose global config is missing) must still get its cleanup."""
+    _, email = _run_git("config", "--get", "user.email")
+    _, name = _run_git("config", "--get", "user.name")
+    if not email.strip() or not name.strip():
+        return ["-c", "user.name=orchestrator-gc", "-c", "user.email=orchestrator@local"]
+    return []
+
+
+def _archive_merged_branches(dry_run: bool) -> tuple:
+    """`gc --branches`: park each merged feature branch behind an annotated tag
+    `archive/<fid>` and delete the branch. Opt-in only -- without this flag gc
+    never deletes a branch.
+
+    Skips (with a report) the checked-out branch, anything not merged into main,
+    and any fid that still has a live worktree, so the reuse-first entry point
+    survives the cleanup: `git log archive/<fid>` reads exactly like
+    `git log feature/<fid>`. Returns (archived, skipped_notes).
+    """
+    merged = _merged_feature_branches()
+    entries = _worktree_entries()
+    if entries is None:
+        return 0, ["branches untouched: `git worktree list` failed"]
+    live_fids = set()
+    for entry in entries:
+        ref = entry.get("branch", "")
+        if ref.startswith("refs/heads/feature/"):
+            live_fids.add(ref[len("refs/heads/feature/"):])
+    current = _main_tree_branch()
+    archived = 0
+    notes: List[str] = []
+    for branch in merged:
+        fid = branch[len(WORKTREE_BRANCH_PREFIX):]
+        tag = GC_ARCHIVE_PREFIX + fid
+        if branch == current:
+            notes.append(f"skip branch {fid} (checked out in the main working tree)")
+            continue
+        if fid in live_fids:
+            notes.append(f"skip branch {fid} (worktree .worktrees/{fid} is live)")
+            continue
+        if _tag_exists(tag):
+            notes.append(f"skip branch {fid} (tag {tag} already exists; delete the branch by hand)")
+            continue
+        if dry_run:
+            notes.append(f"would archive {fid} -> {tag}, then delete {branch}")
+            archived += 1
+            continue
+        code, out = _run_git(*_tag_identity_args(), "tag", "-a", tag, "-m",
+                             f"orch-lite gc: archive {branch} (merged into main)", branch)
+        if code != 0:
+            notes.append(f"skip branch {fid} (tag {tag} failed: {out.splitlines()[-1] if out else 'git error'})")
+            continue
+        code, out = _run_git("branch", "-D", branch)
+        if code != 0:
+            notes.append(f"{tag} created but {branch} survived ({out.splitlines()[-1] if out else 'git error'})")
+            continue
+        notes.append(f"archived {fid} -> {tag} (branch deleted; `git log {tag}` still works)")
+        archived += 1
+    return archived, notes
+
+
+def _tag_exists(tag: str) -> bool:
+    code, _ = _run_git("rev-parse", "--verify", "--quiet", f"refs/tags/{tag}")
+    return code == 0
+
+
+def _unarchived_merged_count() -> int:
+    """Merged feature branches with no live worktree and no archive tag: the
+    number that makes the summary honest about branch clutter without gc having
+    deleted anything behind the user's back."""
+    entries = _worktree_entries() or []
+    # `worktree list --porcelain` prints full refs; compare like for like.
+    live = {e.get("branch", "") for e in entries}
+    n = 0
+    for branch in _merged_feature_branches():
+        fid = branch[len(WORKTREE_BRANCH_PREFIX):]
+        if "refs/heads/" + branch in live or _tag_exists(GC_ARCHIVE_PREFIX + fid):
+            continue
+        n += 1
+    return n
+
+
+# The classification vocabulary, printed once per worktree. `--dry-run` uses the
+# "would" column, a real run the first; the summary line aggregates them.
+GC_ROWS = {
+    "merged": "removed %s (merged)",
+    "aged": "aged %s (removed)",
+    "dirty": "kept %s (dirty)",
+    "locked": "kept %s (locked)",
+    "waiting": "waiting %s",
+    "stale-locked": "stale-locked %s",
+    "unregistered": "kept %s (not a git worktree)",
+}
+GC_DRY_ROWS = {
+    "merged": "would remove %s (merged)",
+    "aged": "aged %s (would remove)",
+    "dirty": "would keep %s (dirty)",
+    "locked": "would keep %s (locked)",
+    "waiting": "waiting %s",
+    "stale-locked": "stale-locked %s",
+    "unregistered": "would keep %s (not a git worktree)",
+}
+
+
+def worktree_gc(args):
+    """Reap disposable checkouts under .worktrees/ and prune stale
+    registrations. A branch is NEVER deleted by this pass (that is what
+    `--branches` is for); a dirty tree is never touched, never forced.
+    `--dry-run` classifies and changes nothing;
+    `--older-than N` sets the retention window for LOCKLESS worktrees;
+    `--branches` additionally archives merged branches as `archive/<fid>`.
+
+    The output ends with one `gc: ...` summary line, which is what the
+    SessionStart hook injects; the exit code is always 0 (an observer that
+    blocked a session start would be worse than one that cleaned nothing).
+    """
+    code, _ = _run_git_in(CWD, "rev-parse", "--is-inside-work-tree")
+    if code != 0 or not _init_project_root():
+        # The parenthesised marker is what the SessionStart hook keys on to skip
+        # injection: no repository means nothing to reap and nothing to report.
+        print("(gc: not a repo)")
+        return 0
+
+    older_than = max(0, int(args.older_than))
+    rows = _classify_worktrees(older_than)
+    removed = {"merged": 0, "aged": 0}
+    kept = {"dirty": 0, "locked": 0, "waiting": 0, "stale-locked": 0, "unregistered": 0}
+    failures: List[str] = []
+
+    print("orch-lite worktree gc (retention %d day%s, lockless worktrees only%s)" % (
+        older_than, "" if older_than == 1 else "s", "; DRY RUN, nothing changes" if args.dry_run else ""))
+    if not rows:
+        print("  no worktrees under .worktrees/")
+    for row in rows:
+        state = row["state"]
+        tokens = GC_DRY_ROWS if args.dry_run else GC_ROWS
+        print("  %s; %s" % (tokens.get(state, state + " %s") % row["fid"], row["detail"]))
+        if state not in removed:
+            kept[state] = kept.get(state, 0) + 1
+            continue
+        if args.dry_run:
+            removed[state] += 1
+            continue
+        ok, note = _remove_checkout(row["path"], row["fid"])
+        if ok:
+            removed[state] += 1
+        else:
+            kept[state] = kept.get(state, 0) + 1
+            failures.append(note + " (kept)")
+
+    branch_notes: List[str] = []
+    archived = 0
+    if args.branches:
+        archived, branch_notes = _archive_merged_branches(args.dry_run)
+        for note in branch_notes:
+            print("  %s" % note)
+    else:
+        print("  branches: untouched (only `gc --branches` archives + deletes a merged branch)")
+
+    prune_note = _prune_worktrees()
+    print("  %s" % prune_note)
+    for failure in failures:
+        print("  %s" % failure)
+
+    # ONE summary line (session-init injects exactly this): counts first, then
+    # the branch clutter the operator can clear with the opt-in flag.
+    parts: List[str] = []
+    if removed["merged"]:
+        parts.append("%s %d (merged)" % ("would remove" if args.dry_run else "removed",
+                                         removed["merged"]))
+    if removed["aged"]:
+        parts.append("%s %d aged" % ("would remove" if args.dry_run else "removed",
+                                     removed["aged"]))
+    if kept["dirty"]:
+        parts.append("kept %d (dirty)" % kept["dirty"])
+    if kept["locked"]:
+        parts.append("kept %d (locked)" % kept["locked"])
+    if kept["waiting"]:
+        parts.append("waiting %d" % kept["waiting"])
+    if kept["stale-locked"]:
+        parts.append("stale-locked %d" % kept["stale-locked"])
+    if kept["unregistered"]:
+        parts.append("kept %d (not a git worktree)" % kept["unregistered"])
+    if failures:
+        parts.append("%d failed" % len(failures))
+    summary = "gc%s: %s" % (" (dry-run)" if args.dry_run else "",
+                           ", ".join(parts) if parts else "nothing to reap")
+    if args.branches:
+        summary += ", branches archived %d" % archived
+    else:
+        unarchived = _unarchived_merged_count()
+        if unarchived:
+            summary += (", %d merged branch%s unarchived — run: scripts/orch-lite worktree gc --branches"
+                        % (unarchived, "" if unarchived == 1 else "es"))
+    print(summary)
     return 0
 
 
@@ -807,6 +1309,7 @@ FEATURE_AUTHOR_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 # integration path.
 MAIN_AGENT_AUTHORS = frozenset({
     "orchestrator-merge",
+    "orchestrator-gc",
     "orchestrator",
     "orchestrator-init",
 })
@@ -895,11 +1398,13 @@ def _main_violations() -> List[tuple]:
     return found
 
 def doctor_command(args):
-    """Hygiene scan: (0) running version, (1) worktree hygiene via git
-    worktree list — dirty worktrees and stale worktrees whose feature branch
-    is already merged into main, (2) feature_id-authored commits made
-    directly on main (a first-parent scan, so merge-integrated feature
-    commits do not surface), plus the merged-branch state. Always exits 0."""
+    """Hygiene scan: (0) running version, (1) worktree hygiene read through the
+    SAME classifier `worktree gc` acts on -- dirty worktrees, stale worktrees
+    whose feature branch is already merged, lockless aged ones, stale locks --
+    (2) feature_id-authored commits made directly on main (a first-parent scan,
+    so merge-integrated feature commits do not surface), plus the merged-branch
+    state. Always exits 0. The two views cannot disagree because there is only
+    one classifier; doctor observes it, gc executes it."""
     code, _ = _run_git_in(CWD, "rev-parse", "--is-inside-work-tree")
     if code != 0:
         print("(doctor: not a repo)")
@@ -916,31 +1421,35 @@ def doctor_command(args):
     findings: List[str] = []
     merged = _merged_feature_branches()
 
-    # (1) worktree hygiene: dirty (uncommitted changes) and stale (the
-    # feature branch is already integrated) — both pure git reads.
-    if WORKTREES_DIR.is_dir():
-        for child in sorted(WORKTREES_DIR.iterdir()):
-            if not child.is_dir():
-                continue
-            fid = child.name
-            scode, sout = _run_git("-C", str(child), "status", "--porcelain")
-            changes = [l for l in sout.splitlines() if l.strip()] if scode == 0 else []
-            if changes:
-                paths = ", ".join(l[3:].split(" -> ")[-1] for l in changes[:3])
-                findings.append(f"dirty: {fid} ({len(changes)} changes: {paths})")
-            if (WORKTREE_BRANCH_PREFIX + fid) in merged:
-                findings.append(
-                    f"stale: {fid} (feature/{fid} is merged into main; "
-                    f"run: worktree remove --feature-id {fid})"
-                )
+    # (1) worktree hygiene -- gc's classification, reported instead of acted on.
+    for row in _classify_worktrees():
+        fid = row["fid"]
+        state = row["state"]
+        if state == "dirty":
+            changes = row["changes"]
+            paths = ", ".join(l[3:].split(" -> ")[-1] for l in changes[:3])
+            findings.append(f"dirty: {fid} ({len(changes)} changes: {paths})")
+        elif state == "merged":
+            # The observation gc already handles: no manual removal step is
+            # suggested any more, the next gc pass reaps it (and `merge` reaped
+            # it at integration if the merge went through this CLI).
+            findings.append(
+                f"stale: {fid} (feature/{fid} is merged into main; "
+                f"worktree gc reaps it automatically)"
+            )
+        elif state == "aged":
+            findings.append(f"aged: {fid} ({row['detail']}; worktree gc reaps it)")
+        elif state == "stale-locked":
+            findings.append(f"stale-locked: {fid} ({row['detail']})")
+        elif state == "unregistered":
+            findings.append(f"stray: {fid} ({WORKTREES_DIR}/{fid} is {row['detail']})")
 
     # (2) feature_id-authored commits made directly on main -- last ~30 on
     # main's first-parent chain, only checked while on main. A legitimate
     # `--no-ff` integration merge puts the feature's commits on the second
     # parent, so they never surface here; a child's own commit on the first
     # parent chain is a branch-discipline violation.
-    bcode, bout = _run_git("branch", "--show-current")
-    if bcode == 0 and bout.strip() == "main":
+    if _main_tree_branch() == "main":
         for author, short in _main_violations():
             findings.append(f"main-violation: {author} {short}")
 
@@ -952,7 +1461,9 @@ def doctor_command(args):
 
     # Merged-branch state: integration status is a git fact, always reported.
     if merged:
-        print("Merged feature branches (integrated; kept, never deleted):")
+        unarchived = _unarchived_merged_count()
+        print("Merged feature branches (integrated; kept, never deleted%s):" % (
+            "" if not unarchived else "; %d unarchived -- opt in: worktree gc --branches" % unarchived))
         for branch in merged:
             print(f"  {branch}")
     return 0
@@ -970,19 +1481,32 @@ def main():
         help="Git worktree operations (.worktrees/<feature-id>, branch feature/<feature-id>; branches are long-lived)")
     worktree_sub = worktree_parser.add_subparsers(dest="worktree_cmd", required=True)
 
-    create_wt = worktree_sub.add_parser("create", help="Create (or reuse) .worktrees/<feature-id>/ on branch feature/<feature-id>")
+    create_wt = worktree_sub.add_parser("create", help="Create (or reuse) .worktrees/<feature-id>/ on branch feature/<feature-id> and LOCK it (the lock is what marks a checkout live for gc)")
     create_wt.add_argument("--feature-id", required=True, help="Feature ID (worktree directory name; branch feature/<feature-id>)")
     create_wt.add_argument("--base", default="main", help="Base ref when the branch must be created (default: main)")
 
     worktree_sub.add_parser("list", help="List worktrees under .worktrees/, grouped by feature branch")
 
-    remove_wt = worktree_sub.add_parser("remove", help="Remove a worktree (never deletes the branch)")
+    remove_wt = worktree_sub.add_parser("remove", help="Unlock then remove a worktree (never deletes the branch)")
     remove_wt.add_argument("--feature-id", required=True, help="Feature ID (worktree directory name)")
     remove_wt.add_argument("--force", action="store_true", help="Discard uncommitted changes and remove anyway")
 
-    merge_wt = worktree_sub.add_parser("merge", help="Pre-check with merge-tree, then merge feature/<feature-id> into --into")
+    merge_wt = worktree_sub.add_parser("merge", help="Pre-check with merge-tree, merge feature/<feature-id> into --into, then reap its worktree (branch kept)")
     merge_wt.add_argument("--feature-id", required=True, help="Feature ID -> branch feature/<feature-id>")
     merge_wt.add_argument("--into", default="main", help="Target branch (default: main)")
+    merge_wt.add_argument("--keep", action="store_true", help="Keep the worktree checkout after the merge (default: removed, since the branch is integrated)")
+
+    gc_wt = worktree_sub.add_parser(
+        "gc",
+        help="Reap disposable checkouts by git state (dirty => never touched, clean => disposable): "
+             "merged+clean and lockless aged worktrees are removed, locks are kept, stale registrations "
+             "pruned; never deletes a branch unless --branches is passed")
+    gc_wt.add_argument("--dry-run", action="store_true", help="Print the classification, change nothing")
+    gc_wt.add_argument("--older-than", type=int, default=GC_RETENTION_DAYS,
+                       help="Retention window in days for LOCKLESS unmerged worktrees (default: %d)" % GC_RETENTION_DAYS)
+    gc_wt.add_argument("--branches", action="store_true",
+                       help="Also turn each merged feature branch into an annotated tag archive/<fid>, "
+                            "then delete the branch (opt-in: without this flag gc never deletes a branch)")
 
     # repo
     subparsers.add_parser(
@@ -1020,6 +1544,8 @@ def _dispatch(args, parser) -> int:
             return worktree_remove(args)
         elif args.worktree_cmd == "merge":
             return worktree_merge(args)
+        elif args.worktree_cmd == "gc":
+            return worktree_gc(args)
     elif args.command == "repo":
         return repo_command(args)
     elif args.command == "doctor":
