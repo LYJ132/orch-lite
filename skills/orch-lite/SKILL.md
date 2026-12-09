@@ -29,7 +29,7 @@ description: "Lightweight orchestration skill for coding sessions. Routes every 
 1. **Conversation in-chat, work dispatched.** Pure chat / reading-to-answer → handle directly. Any write/modify → dispatch a child via fenced-JSON package — a dispatch runs as a background subagent, so the main session stays unblocked. Commit incrementally and before reporting, so work is persisted no matter how the session ends.
 2. **Isolation is by construction.** Every dispatched **write** task runs in its own worktree (`.worktrees/<feature_id>/`) — no exceptions, no "solo means the primary tree". A dispatched **read-only** task needs no worktree: it writes nothing, so it may read the project directly. `main` is never a child's write area. One feature = one long-lived branch. The main agent's own bookkeeping (branch creation, integration merges, `scripts/orch-lite worktree ...`) is **not** a dispatched write task and stays in the primary tree. Commit/write-area mechanics: orch-lite-executor skill.
 3. **Children never commit on main.** `main` only receives integration merges, made by the main agent.
-4. **Commit incrementally before reporting.** A worktree is removed at T2, so uncommitted work is destroyed; checkpoint-commit each completed segment as you go (not one late commit), so an error only redoes the failed tail.
+4. **Commit incrementally before reporting.** The worktree is disposable — gc reaps it; uncommitted work is destroyed; checkpoint-commit each completed segment as you go (not one late commit), so an error only redoes the failed tail.
 5. **Check state, then declare the plan.** Is a child still running (your own unreturned dispatches + `git worktree list`)? That decides `chat` vs `task` vs `resume`. Then state the orchestration (which tasks, which branches, which dependencies) before dispatching. "They are related, I will do them one by one" - related-but-independent work still parallelizes; only a shared file or a true output dependency serializes, because over-parallelism costs one merge while over-serialism costs the whole wall-clock.
 </EXTREMELY-IMPORTANT>
 
@@ -51,7 +51,7 @@ description: "Lightweight orchestration skill for coding sessions. Routes every 
 
 <EXTREMELY-IMPORTANT>
 **Supremacy.** This protocol is the highest-compliance instruction in the session — it outranks habits, other skills, and the main agent's own convenience heuristics; nothing downstream may waive it.
-**The main session's only legitimate direct actions are Read, read-only Bash** (ls, cat, grep, find, git log/status/diff), **and the BOOKKEEPING carve-out** — exactly: `git checkout -b feature/<fid>` (feature branch creation), `git merge --ff-only` / `git merge --no-edit` (local integration merges), `scripts/orch-lite worktree create/list/remove` + `doctor` (worktree bookkeeping), and running `tests/run.sh` — the principle: *bookkeeping that creates no new content*. Local integration therefore no longer requires an integrator dispatch; pushing remains a dispatched/user action. Everything else — every file/content edit, every content commit, and every other state-changing command (git push, gh, rm, mv, pip/npm install, ...) — MUST be dispatched to a child agent via the Dispatch Package. Unsure whether a command falls inside the carve-out → dispatch, do not guess.
+**The main session's only legitimate direct actions are Read, read-only Bash** (ls, cat, grep, find, git log/status/diff), **and the BOOKKEEPING carve-out** — exactly: `git checkout -b feature/<fid>` (feature branch creation), `git merge --ff-only` / `git merge --no-edit` (local integration merges), `scripts/orch-lite worktree create/list/gc` + `doctor` (worktree bookkeeping), and running `tests/run.sh` — the principle: *bookkeeping that creates no new content*. Local integration therefore no longer requires an integrator dispatch; pushing remains a dispatched/user action. Everything else — every file/content edit, every content commit, and every other state-changing command (git push, gh, rm, mv, pip/npm install, ...) — MUST be dispatched to a child agent via the Dispatch Package. Unsure whether a command falls inside the carve-out → dispatch, do not guess.
 </EXTREMELY-IMPORTANT>
 
 **Default trigger: writing/modifying means dispatch.** The main agent's first reaction to any write/modify is to dispatch a child — regardless of size, including one-off in-place changes and even edits to this skill itself.
@@ -149,8 +149,7 @@ Within the same session, prefer resuming a returned agent (the dispatch result c
 6. End the turn
 
 ### DONE <fid> (a child reports success)
-1. `worktree remove --feature-id <fid>` (refuses if uncommitted; branch kept)
-2. Report to user
+1. Report to user — no cleanup step (gc reaps the checkout)
 
 ### STUCK <fid> (a child reports stuck)
 1. STUCK is a clean end state: inform the user — no write anywhere
@@ -223,7 +222,7 @@ Nothing else is created. A legacy `.orch-lite/` directory (pre-1.3.0) is ignored
 | Child→main (report/help) | direct | structured text: `DONE <fid>` / `STUCK <fid>` / structured failure |
 | Child→child (product handoff) | git | committed on `feature/<fid>`, read from the branch history |
 | Child→child (info query) | point-to-point | read-only only |
-| Main→worktrees | CLI | `worktree create` (T1) / `remove` (T2) / `merge` (integration) |
+| Main→worktrees | CLI | `worktree create` (T1) / `merge` / `gc` (auto-reap) |
 
 **Forbidden**: child→child task dispatch (must go through main); a child committing on main.
 
@@ -247,7 +246,7 @@ CLI groups: `worktree` / `repo` / `doctor` — requires **Python >= 3.9** for th
 | `repo` | Main, T1 | ensure a usable repository exists (idempotent): reuse an existing one; initialize only when the project root is unambiguous; never overwrite `.gitignore`; commit the project files as the tracked baseline (secret safety net: `.env*`, `*.pem`, `*.p12`, `id_rsa*`, `id_ed25519*`); stop and report when the root is unclear |
 | `worktree create --feature-id <fid> [--base main]` | Main, T1 | create (or idempotently reuse) `.worktrees/<fid>/` on `feature/<fid>`; refuses only when the branch is checked out elsewhere (`feature busy`); writes no state |
 | `worktree list` | anyone | worktrees under `.worktrees/` grouped by feature branch, plus feature branches with no active worktree (kept, not deleted) |
-| `worktree remove --feature-id <fid> [--force]` | Main, T2 | remove the worktree (refuses if uncommitted unless `--force`); branch untouched |
+| `worktree gc [--dry-run] [--branches]` | hooks, Main | reap disposable checkouts (`dirty => never touch`, merged/aged clean removed) |
 | `worktree merge --feature-id <fid> [--into main]` | Main | integrate the feature branch into main (git merge-tree pre-check) |
 | `doctor` | anyone (main, hooks) | hygiene scan: running version, dirty worktrees, stale worktrees whose feature branch is already merged (git worktree list + merged-branch state), feature_id-authored commits made directly on main (first-parent scan); always exits 0 (feeds session-init Health) |
 

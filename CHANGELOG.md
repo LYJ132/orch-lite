@@ -15,6 +15,47 @@
   flow and CLI table. The DRIFT test now pins the three deleted reference
   names and the `references/` path in user-facing artifacts.
 
+## 1.5.0 (2026-12-09)
+
+### Added
+- **Worktree lifecycle is now a function of git state (`worktree gc`).**
+  `scripts/orch-lite` takes a lock (`git worktree lock --reason orch-lite`)
+  at create and drops it at merge/remove: the lock, not a timestamp, marks a
+  checkout live. One classifier (`_classify_worktrees`) decides every
+  worktree's fate with the invariant `dirty => never touch, clean =>
+  disposable` — merged+clean and aged-unlocked-clean checkouts are removed,
+  dirty and locked ones never touched, stale locks reported for a human.
+  `worktree gc [--dry-run] [--older-than N] [--branches]` exposes it;
+  `--branches` is the only opt-in that touches branches, and it parks each
+  merged branch as an `archive/<fid>` tag first. `doctor` now reads the same
+  classifier, so the report and the janitor can never disagree.
+- **The janitor runs on its own.** `hooks/session-init.py` executes a gc pass
+  at session start (one appended summary line, fail-open), `hooks/hooks.json`
+  registers `SubagentStop` for a pass whenever a child finishes, and
+  `worktree merge` auto-removes the worktree unless `--keep`. Hosts without a
+  subagent-finish event simply fall back to the session-start pass.
+- **`gc` subcommand in both launcher twins** (`bin/orch-lite`,
+  `bin/orch-lite.cmd`): rewrites to `scripts/orch-lite worktree gc`, forwards
+  flags, propagates the exit code; the interpreter search is untouched.
+  Tests: LN.8 (passthrough), LN.9 (twin map parity + CRLF purity), SI.9–11.
+
+### Changed
+- **The manual T2 cleanup step is gone from both skills.** The DONE action is
+  now one line (report to user — gc reaps the checkout), the CLI table
+  advertises `worktree gc` instead of `worktree remove`, and the invariant-4 /
+  commit-discipline rationale states the stronger truth: the worktree is
+  disposable, only the branch survives. No new rules were added; both files
+  shrank. `docs/maintenance.md` documents the classifier, the lock-over-
+  timestamp choice, and the run points.
+
+### Fixed
+- **Exec bits restored.** `scripts/orch-lite`, `hooks/session-init.py` and
+  `tests/run.sh` had silently lost mode 100755 to a Windows-side rewrite
+  (the `.gitattributes` warning made real yet again); a full mode audit
+  against `main` now passes, so `./scripts/orch-lite --help` runs again.
+  Version fields unified at 1.5.0 across `.claude-plugin`, `.codex-plugin`
+  (both from 1.4.0) and `.qoder-plugin` (from 1.3.4).
+
 ## 1.4.0 (2026-12-08)
 
 ### Added

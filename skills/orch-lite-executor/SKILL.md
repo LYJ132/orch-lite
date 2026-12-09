@@ -62,9 +62,9 @@ stuck on a hard / non-obvious problem?
 commit INCREMENTALLY — commit a completed segment, then move on; do NOT
 leave everything for one late commit at the end — and always BEFORE reporting
 (must-habit, not optional; GIT_AUTHOR_NAME=<feature_id> + a local email; commits
-land on the feature branch so products survive worktree removal at T2)
+land on the feature branch — what survives gc)
     → incremental/checkpoint commits bound the cost of an error: redo only the
-      failed tail, committed good work is unaffected by T2
+      failed tail; committed work is on the branch for good
     ↓
 self-check acceptance_criteria
     ↓
@@ -73,7 +73,7 @@ the report is `DONE <feature_id>` (or `STUCK <feature_id>`) + summary
 + commit hash + product paths — the main agent relays it to the user
 ```
 
-**Never commit to `main` / the primary working tree's `main` branch** — that is reserved for the main agent's integration merges. **Commit-before-report is mandatory**: when a worktree exists, it is removed at T2, so anything uncommitted is destroyed.
+**Never commit to `main` / the primary working tree's `main` branch** — that is reserved for the main agent's integration merges. **Commit-before-report is mandatory**: the worktree is disposable (gc reaps it); anything uncommitted is destroyed.
 
 ---
 
@@ -82,7 +82,7 @@ the report is `DONE <feature_id>` (or `STUCK <feature_id>`) + summary
 - **Write task**: your write area is the worktree named in the package — `.worktrees/<feature_id>/`. It is created by the main agent before the dispatch. If it is missing or unusable, **report the problem and stop** — never write in the primary tree instead.
 - **Read-only task**: you write nothing — no branch, no worktree, no commit. Read the project and report conclusions.
 - **Before your first write**, make sure the branch is checked out in your worktree: `git checkout feature/<feature_id>` (or create it with `git checkout -b feature/<feature_id>` when it does not exist yet — one feature = one long-lived branch; find it with `git branch --list 'feature/*'`).
-- **Author every commit as your feature_id**: `GIT_AUTHOR_NAME=<feature_id> GIT_COMMITTER_NAME=<feature_id>` plus a local email; commits land on `feature/<feature_id>`, so products survive worktree removal at T2 and the branch history tells the feature's whole story.
+- **Author every commit as your feature_id**: `GIT_AUTHOR_NAME=<feature_id> GIT_COMMITTER_NAME=<feature_id>` plus a local email; commits land on `feature/<feature_id>` — the branch outlives the worktree, and its history tells the feature's whole story.
 - **Never commit on `main`** — `main` only receives integration merges, made by the main agent.
 
 ---

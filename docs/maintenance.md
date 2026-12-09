@@ -17,9 +17,10 @@ Two supported installation paths (self-hosted marketplace; pick exactly one):
 
 ## Hook entry points: the launcher (design rationale)
 
-Since 1.4.0 `hooks/hooks.json` never names an interpreter. Both entries run
+Since 1.4.0 `hooks/hooks.json` never names an interpreter. Every entry runs
 `sh "${CLAUDE_PLUGIN_ROOT}/bin/orch-lite" <subcommand>` (`session-start` →
-`hooks/session-init.py`, `pre-tool-use` → `hooks/dispatch-validate.py`) and
+`hooks/session-init.py`, `pre-tool-use` → `hooks/dispatch-validate.py`,
+`gc` → `scripts/orch-lite worktree gc`) and
 the launcher resolves everything at run time. `bin/orch-lite.cmd` is the
 same contract for hosts whose hook shell is cmd.exe (declared in the
 manifest's per-platform field; hosts that ignore that field simply keep
@@ -75,7 +76,7 @@ plugin's shape follows:
 1. *Which shell executes a hook command line?* If it is a POSIX sh: nothing
    to do, the launcher works. If it is cmd/PowerShell: verify the `.cmd`/twin
    entry is what runs (rename-free via the manifest's Windows field), and
-   test both subcommands plus the fail-open branch there.
+   test every subcommand plus the fail-open branch there.
 2. *Does the host expand the plugin-root variable in command strings?* If
    yes, keep using it. If no, ship an absolute path to `bin/orch-lite` in
    that host's registration — the launcher resolves its own root, so any
@@ -104,8 +105,53 @@ plugin's shape follows:
 | `bin/orch-lite` | entry point for both events below | interpreter/root resolution + fail-open warning (see "Hook entry points" above); added 1.4.0 |
 | `session-init.py` | `SessionStart` (via `orch-lite session-start`) | writes nothing (no state file since 1.3.0 — the runtime bootstrap is gone) + render the GATE_NOTICE from the gate constants single-sourced in `dispatch-validate.py` + probe `doctor` (Health) + inject the "5 Invariants", "Request Routing" and "Dispatch Package (MUST template)" sections verbatim from SKILL.md |
 | `dispatch-validate.py` | `PreToolUse` on `spawn_agent\|Agent\|Task` (via `orch-lite pre-tool-use`) | enforces the dispatch contract by validating the fenced-JSON dispatch block (3 required fields; `feature_id` branch-safe; optional `worktree` shape + existence) via the exit-code contract: pass → silent exit 0, deny → reason on stderr + exit 2, internal error → fail-open exit 0 (never JSON on stdout). The tool `description` is free-form and is NOT compared with `feature_id`. |
+| `orch-lite gc` | `SubagentStop` (via `orch-lite gc`) | runs the janitor (see "Worktree lifecycle" below) when a child finishes, so a finished checkout is reaped without anyone remembering a cleanup step; the same pass also runs inside `session-init.py`, which is the floor that works even when a host has no subagent-finish event; fail-open at every layer |
 
 Both idempotent, degrade gracefully, never block.
+
+---
+
+## Worktree lifecycle: the lock decides, gc reaps (added 1.5.0)
+
+Cleanup is no longer a step anyone runs or memorizes — it is a function of
+git state, computed by ONE classifier (`_classify_worktrees` in
+`scripts/orch-lite`). `doctor`, the hooks' gc pass, `worktree merge`'s
+auto-remove and `worktree gc` itself all read it, so no two views of the
+tree can ever disagree.
+
+**The invariant: `dirty => never touch`, `clean => disposable`.** The branch
+carries every commit, so a clean checkout is a convenience, not an asset —
+re-attaching one costs a single `worktree create`. A dirty checkout is
+someone's in-flight work; no clock and no policy justifies deleting it. This
+is why the skills could drop the manual T2 cleanup instruction entirely:
+what preserves a child's work was never the directory, it is the commit.
+
+**Why a lock, not a timestamp, marks live-ness.** A timestamp answers "when
+did this touch disk" — an unreliable proxy: an idle-but-live executor, a
+paused session, or a machine that slept overnight all look abandoned. The
+CLI instead owns a signal it can actually read: `git worktree lock --reason
+orch-lite` is taken at `create` and dropped at `merge`/`remove`. Locked =>
+live, full stop; the lock reason doubles as the marker of an orch-lite-
+managed checkout. The retention window (`--older-than`, default 7 days) only
+speaks for UNLOCKED unmerged checkouts — experiments left over from before
+the lock existed — and never overrides the lock: a locked checkout with no
+commit for `GC_STALE_LOCK_DAYS` is reported for a human, never auto-unlocked
+(a lock is a statement someone placed on purpose).
+
+**The verdicts:** merged+clean → remove; dirty → keep, never touched; locked
+→ keep — including live-but-empty ones, since `create` and the child's first
+commit must never leave a window where the area could be reaped; clean,
+unmerged, unlocked, past retention → remove; everything else → report only.
+`worktree gc --branches` is the one opt-in that touches branches: it parks a
+merged branch as an `archive/<fid>` tag before deleting, so the reuse-first
+entry point survives the cleanup. `--dry-run` only classifies and prints —
+run it first; that output is the decision, verbatim.
+
+**When it runs:** after a child finishes (`SubagentStop`) and at every
+session start — hosts without a subagent-finish event simply fall back to
+the session-start pass, which is why no platform needs to be enumerated
+here. All of it is fail-open: the gc pass appends at most one summary line
+to the session context, and a crashing janitor cannot break a session.
 
 ---
 
