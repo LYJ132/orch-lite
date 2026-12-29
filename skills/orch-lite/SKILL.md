@@ -117,7 +117,7 @@ Every dispatch prompt has exactly four parts, in order:
 - **Every dispatch package's first instruction to the child is:** `First action: read skills/orch-lite-executor/SKILL.md (your handbook) — the handbook is canonical`.
 </EXTREMELY-IMPORTANT>
 
-The gate checks the package's shape (fenced JSON, required fields, handbook pointer, worktree shape + existence) and nothing else — reuse is a convention the main agent follows when composing. Routing is untouched: the routing states and the 5 invariants above stay exactly as written.
+The dispatch package template defines how the main agent should organize task information. The hook does not enforce the template format or JSON structure. It only checks feature_id validity, the optional worktree's path, existence and branch, and the executor handbook pointer. Reuse remains a convention the main agent follows when composing. Routing is untouched: the routing states and the 5 invariants above stay exactly as written.
 
 ---
 
@@ -145,7 +145,7 @@ Within the same session, prefer resuming a returned agent (the dispatch result c
 2. Output the **orchestration declaration**: the tasks, their branches, and their dependencies (one line, syntax above)
 3. Reuse check: `git log feature/<fid>` — feature exists → reuse its branch (same `feature_id`); resume the same agent when the conversation still has it
 4. **Isolation preparation (write tasks only)**: `repo` (idempotent — ensures a usable repository exists: reuses an existing one, initializes only when the project root is unambiguous, never overwrites `.gitignore`, commits the project files as the tracked baseline so work areas can check them out, stops and reports when the root is unclear) → then `worktree create --feature-id <fid>` (idempotent — reuses an existing `.worktrees/<fid>/`). On failure → **stop this dispatch, report the problem, do NOT fall back to the primary tree**. Read-only tasks skip both steps
-5. Dispatch the **fenced-JSON package** via Agent (`description` = a short human-readable task description, background dispatch; prompt = JSON block + task-specific context only, never re-pasted process text)
+5. Dispatch the task using the **Dispatch Package template** via Agent (`description` = a short human-readable task description, background dispatch; prompt = JSON block + task-specific context only, never re-pasted process text)
 6. End the turn
 
 ### DONE <fid> (a child reports success)

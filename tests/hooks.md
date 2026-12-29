@@ -25,98 +25,65 @@ v4 prints NOTHING on stdout: **pass = exit 0 with empty stdout; deny = exit
 2 with the reason as a one-line human message on stderr; malformed stdin /
 internal error = fail-open (exit 0, one-line stderr diagnostic)**.
 
-v4 validates the **fenced-JSON dispatch package inside the prompt text** with
-HARD ENFORCEMENT (logic identical to v3): the dispatch package lives in the
-prompt as a ```json fenced block (the Agent `tool_input` carried
-`description` / `prompt` / `subagent_type` / `run_in_background` when v4 was
-written; runtime >=3.19.1 sends only `description` / `prompt` /
-`subagent_type` — subagents are always background there). The hook takes the
-first ```json block (fallback: any fenced block whose content contains
-`feature_id`); with no fenced block the call is **DENIED** — every Agent call
-from the main session is a dispatch and must be re-sent with the fenced
-block. The background flag is NOT part of the contract (1.3.4):
-background-ness is a description the main agent is told (SKILL.md invariant
-1), not a rule the hook enforces — the gate never inspects
-`run_in_background`, in any shape (absent / true / false).
+The hook does **not** enforce the dispatch package format (fenced JSON,
+required fields, `objective` / `acceptance_criteria` presence). The Dispatch
+Package template in SKILL.md is the main agent's convention for organizing
+task information; the hook checks only the real isolation/safety facts:
 
-Enforces the **target contract** (constants single-sourced in
-`hooks/dispatch-validate.py`; `hooks/session-init.py` renders the SessionStart
-GATE_NOTICE from the same constants): required fields are `feature_id` /
-`objective` / `acceptance_criteria` — `role` and `reuses` are DELETED (the
-dispatch tool IS the role; reuse is `git log feature/<fid>`) and `task_id` is
-gone (`feature_id` is the one key). The `feature_id` slug rule
-(`^[a-z0-9][a-z0-9._-]*$`) is enforced — it names the `feature/<feature_id>`
-branch and the `.worktrees/<feature_id>` worktree. The Agent tool's
-`description` is **not** validated: it describes the task, it is not an
-internal task identifier, so it is not required to equal `feature_id`. An
-optional `worktree` field must equal `.worktrees/<feature_id>` and the
-directory must already exist — it is present for every **write** task and
-absent for a read-only task. `instance_id` stays RETIRED — not required,
-ignored when present.
+- **feature_id**: extraction prefers a parseable JSON dispatch package
+  (fenced or embedded); if parsing fails it falls back to explicit field
+  forms in the dispatch text (`feature_id: <id>` / `feature_id=<id>`). It
+  never mistakes incidental paths/IDs in prose for dispatch config. A missing
+  or unidentifiable `feature_id` blocks. The slug rule
+  (`^[a-z0-9][a-z0-9._-]*$`) is enforced — it names the
+  `feature/<feature_id>` branch and the `.worktrees/<feature_id>` worktree.
+- **worktree (optional)**: absent → read-only task, no worktree checks, pass.
+  Present → it must equal `.worktrees/<feature_id>`, the directory must exist,
+  and the actual checked-out branch (`git -C .worktrees/<feature_id> branch
+  --show-current`) must equal `feature/<feature_id>`; any mismatch blocks.
+- **handbook pointer**: the dispatch content must contain
+  `skills/orch-lite-executor/SKILL.md` — presence only (it need not be the
+  first instruction).
+- The background flag is never inspected (`run_in_background` absent / true /
+  false all pass; 1.3.4). The Agent `description` is **not** validated; it is
+  free-form. `instance_id` stays RETIRED — ignored when present.
+
+Constants are single-sourced in `hooks/dispatch-validate.py`;
+`hooks/session-init.py` renders the SessionStart GATE_NOTICE from them.
 
 | # | Input | Expected | Actual |
 |---|---|---|---|
-| 1.1 | valid fenced JSON (all 3 required fields; flag ignored, pre-3.19.1 shape carried `run_in_background: true`) + matching `description` | exit 0, empty stdout | ✅ |
-| 1.2 | fenced JSON missing `objective` (+ background) | exit 2, stderr: `...required field(s): objective` | ✅ |
-| 1.3 | fenced JSON + `feature_id: "Bad_Branch!"` (+ background) | exit 2, stderr: `...must match ^[a-z0-9][a-z0-9._-]*$ (it names the feature/<feature_id> branch and the .worktrees/<feature_id> worktree)` | ✅ |
-| 1.4 | prompt without any fenced block | exit 2, stderr: `no ```json fenced block found` | ✅ |
-| 1.5 | fenced block containing malformed JSON (+ background) | exit 2, stderr: `dispatch fenced block is not valid JSON` | ✅ |
-| 1.6 | fenced JSON incl. legacy `instance_id` field (+ background) | exit 0, empty stdout (instance_id retired, ignored) | ✅ |
-| 1.7 | real-shaped Agent `tool_input` (description/prompt/subagent_type; pre-3.19.1 runtimes also carried the background flag), no fenced JSON | exit 2 (no-block reason on stderr) | ✅ |
-| 1.8 | malformed JSON on stdin | fail-open: exit 0, empty stdout, one-line stderr diagnostic | ✅ |
-| 1.9 | `tool_name: Task` alias, valid fenced JSON + background | exit 0, empty stdout | ✅ |
-| 1.10 | slug-legal `feature_id: "payment"` + matching description | exit 0, empty stdout | ✅ |
-| 1.11 | valid fenced JSON, `run_in_background` absent (the >=3.19.1 shape) | exit 0, empty stdout (flag not inspected; 1.3.4) | ✅ |
-| 1.12 | valid fenced JSON but `run_in_background: false` (the legacy foreground shape) | exit 0, empty stdout (flag not inspected; 1.3.4) | ✅ |
-| 1.15 | prompt without the handbook-first instruction (no `skills/orch-lite-executor/SKILL.md` line) | exit 2, stderr names the handbook path | ✅ |
-| 1.25 | fenced JSON without `feature_id` | exit 2, stderr: `...required field(s): feature_id` | ✅ |
-| 1.26 | `description` differs from the package's `feature_id` | exit 0, empty stdout (the description is free-form) | ✅ |
-| 1.27 | `description` absent from `tool_input` | exit 0, empty stdout (no binding to violate) | ✅ |
-| 1.28 | `worktree` field of the wrong shape (`.worktrees/some-other-fid`) | exit 2, stderr: `worktree field must be .worktrees/<feature_id>` | ✅ |
-| 1.29 | `worktree` shape right but the directory does not exist in the cwd | exit 2, stderr: `does not exist` | ✅ |
-| 1.30 | `worktree` shape right + directory exists (sandbox cwd) | exit 0, empty stdout | ✅ |
-| 1.31 | `worktree` shape right + directory exists at the **repository root**, gate invoked from a repository **subdirectory** | exit 0, empty stdout (the worktree path is resolved against the repo root, not the cwd) | ✅ |
+| 1.1 | standard JSON package with complete info (read-only: no worktree) | exit 0, empty stdout | ✅ |
+| 1.2 | non-JSON text but recognizable valid `feature_id: probe-1` + handbook path | exit 0, empty stdout | ✅ |
+| 1.3 | malformed JSON but recognizable `feature_id` + handbook path | exit 0, empty stdout | ✅ |
+| 1.4 | missing `feature_id` | exit 2, stderr: `could not identify feature_id` | ✅ |
+| 1.5 | invalid `feature_id` slug (`Bad_Branch!`) | exit 2, stderr: `...must match ^[a-z0-9][a-z0-9._-]*$ (it names the feature/<feature_id> branch and the .worktrees/<feature_id> worktree)` | ✅ |
+| 1.6 | missing handbook path | exit 2, stderr names `skills/orch-lite-executor/SKILL.md` | ✅ |
+| 1.7 | handbook path present but not the first instruction | exit 0, empty stdout (presence only) | ✅ |
+| 1.8 | read-only task with no worktree | exit 0, empty stdout | ✅ |
+| 1.9 | `worktree` field of the wrong shape (`.worktrees/some-other-fid`) | exit 2, stderr: `worktree field must be .worktrees/<feature_id>` | ✅ |
+| 1.10 | `worktree` shape right but the directory does not exist | exit 2, stderr: `does not exist` | ✅ |
+| 1.11 | worktree directory exists but its checked-out branch mismatches | exit 2, stderr: `checked out on branch` | ✅ |
+| 1.12 | worktree directory exists and its branch equals `feature/<feature_id>` | exit 0, empty stdout | ✅ |
+| 1.13 | worktree at the **repository root**, gate invoked from a repository **subdirectory** | exit 0, empty stdout (worktree path resolved against repo root, not cwd) | ✅ |
+| 1.14 | incidental IDs/paths in prose (no explicit `feature_id` key) | exit 2, stderr: `could not identify feature_id` | ✅ |
+| 1.15 | background flag absent / false / true | exit 0, empty stdout (flag not inspected; 1.3.4) | ✅ |
+| 1.16 | retired `instance_id` field present | exit 0, empty stdout (ignored) | ✅ |
+| 1.17 | `tool_name: Task` alias, standard package | exit 0, empty stdout | ✅ |
+| 1.18 | `description` differs from `feature_id` / `description` absent | exit 0, empty stdout (description is free-form) | ✅ |
+| 1.19 | malformed JSON on stdin | fail-open: exit 0, empty stdout, one-line stderr diagnostic | ✅ |
+| 1.20 | structurally broken `tool_input` payloads | pass (non-dict) / clean deny (no crash) | ✅ |
+| 1.21 | non-JSON text with key/value `feature_id` + `worktree`, branch matches | exit 0, empty stdout | ✅ |
 | ROUTE | SKILL.md Step 0: routing line restated as a MUST; self-repair clause and the `[routing]` states (chat / task / resume) intact; the retired `orchestration` state absent; the orchestration-declaration syntax present | assertions on the Request Routing section | ✅ |
 | ISO | SKILL.md + executor handbook: every dispatched **write** task runs in its own worktree, a read-only task needs none, and a worktree preparation failure never falls back to the primary tree | assertions on both skill files | ✅ |
 | GIT | executor handbook: the git bootstrap reuses an existing repository first, initializes only when the project root is unambiguous, preserves `.gitignore`, never stages the user's files, and stops when the root is unclear | assertions on the executor handbook | ✅ |
-| GATE | session-init output: the `--- Dispatch gate (hook-enforced) ---` notice | rendered from the gate constants; names NO deleted field (`reuses` / `task_id` / `role`), names every gate constant | ✅ |
+| GATE | session-init output: the `--- Dispatch gate (hook-enforced) ---` notice | describes feature_id / optional worktree + branch / handbook path, states the dispatch content format is not enforced, names NO deleted field (`reuses` / `task_id` / `role`) and no format-enforcement fields (`objective` / `acceptance_criteria` / fenced JSON) | ✅ |
 
-Hard enforcement (1.4, 1.7) is the design point: the fenced
-block is the only dispatch marker that actually reaches the hook, and its
-absence blocks the call instead of passing through. The background flag is
-not enforced at all (1.11–1.12: ignored in every shape; 1.3.4 owner
-decision "inform, not restrict" — the platform owns backgroundness, SKILL.md
-describes it). When a
-fenced block + background is present it is a dispatch and must satisfy the
-target contract: 3 required fields (1.1–1.2), a slug-legal `feature_id`
-(1.3, 1.10), the optional-worktree checks (1.28–1.30), and retired
-`instance_id` ignored (1.6). The `description` is deliberately **not** part
-of the contract (1.26–1.27) — it describes the task, it is not an internal
-task identifier.
-
-v3 behavior retained (2026-09-12 decision): the hook validates the
-fenced-JSON package only — the MUST template is a prompt-shape requirement
-owned by SKILL.md's "Dispatch Package (MUST template)" section, not a hook
-validation rule (the handbook pointer is the one prompt-shape check the gate
-duplicates).
-
-v6 behavior (1.3.3, 2026-11-23): the background flag became OPTIONAL. ZCode
-runtime 3.19.1 dropped `run_in_background` from the Agent `tool_input`
-(subagents are always background), so the old exactly-`true` requirement
-denied EVERY dispatch — the gate rejected its own compliant packages, and no
-dispatch could run at all (P0). New rule: absent = compliant; an explicitly
-non-`true` flag still denies. The SessionStart GATE_NOTICE states the rule
-via the new `BACKGROUND_CLAUSE` constant (single-sourced with the enforcer,
-so the notice cannot drift).
-
-v7 behavior (1.3.4, 2026-11-23, owner decision "告知，而非限制"): the flag
-left the contract ENTIRELY — the gate never inspects `run_in_background`
-(every shape passes; the constant, its deny reason and the GATE_NOTICE
-clause are deleted). 1.3.3 had made the flag optional; the owner pushed
-further: background-ness is a DESCRIPTION the agent is told (SKILL.md
-invariant 1), not a restriction the hook enforces — the platform owns
-whether a dispatch is background, and the hook carries no trace of the
-parameter.
+History notes retained: v4 established the exit-code contract (pass = silent
+exit 0, deny = stderr + exit 2, internal error = fail-open exit 0); 1.3.4
+("inform, not restrict") removed the background flag from enforcement
+entirely; the dispatch template's shape is a main-agent convention owned by
+SKILL.md, not a hook validation rule.
 
 ---
 
