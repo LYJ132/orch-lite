@@ -582,11 +582,13 @@ for prefix, label in (
 # retired standalone sections gone.
 loop = hook_segment("Main Agent Loop (memorize)")
 for token in (
-    "NEW_TASK", "DONE <fid>", "STUCK <fid>", "FEATURE_INTEGRATION",
+    "NEW_TASK", "DONE `<fid>`", "STUCK `<fid>`", "FEATURE_INTEGRATION",
     "Check state, then declare the plan",
     "Every dispatched **write** task runs in its own worktree",
     "children never commit on main", "no state file",
     "orch-lite-executor",
+    "#request-routing-main-agents-first-decision",
+    "#worktree-model", "#dispatch-package-must-template",
 ):
     assert token in loop, f"injected Main Agent Loop lacks {token!r}"
 for stale in (

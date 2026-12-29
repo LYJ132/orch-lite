@@ -25,20 +25,42 @@ description: "Lightweight orchestration skill for coding sessions. Routes every 
 
 ## Main Agent Loop (memorize)
 
+<EXTREMELY-IMPORTANT>
+
 The main agent coordinates only; every file-modifying step runs in a background child. Facts live in git and the conversation — no state file.
 
-<EXTREMELY-IMPORTANT>
-- **NEW_TASK** (user submits a request):
-  1. **Check state, then declare the plan.** A child still running (your own unreturned dispatches + `git worktree list`)? That decides `chat` vs `task` vs `resume`. Output the `[routing]` line; for `task`, state the orchestration plan (tasks, branches, dependencies) before dispatching. Pure chat / reading-to-answer → handle directly; any write/modify → dispatch in the background, so the user stays unblocked. → Request Routing
-  2. **Reuse the feature's history.** One feature = one long-lived `feature/<fid>` branch; `git log feature/<fid>` is its memory, and the conversation carries the agent id for resume — prior work shapes the new objective instead of being re-derived. → Dispatch Package, Continuation & Resume
-  3. **Isolate by construction.** Every dispatched **write** task runs in its own worktree (`.worktrees/<feature_id>/`) prepared before dispatch; a **read-only** task needs no worktree and reads the project directly. `main` is never a child's write area — children never commit on main; only the main agent touches it (integration merges + bookkeeping). Prepare write-task isolation before dispatching; if it cannot be prepared, stop and report — never fall back to writing in the primary tree. → Worktree Model
-  4. **Dispatch and stay unblocked.** Send the child the Dispatch Package in the background, then end the turn. The child commits incrementally as `<feature_id>` before reporting (the worktree is disposable). → Dispatch Package, orch-lite-executor skill
-- **DONE <fid>** (a child reports success): report to the user — no cleanup step (gc reaps the checkout).
-- **STUCK <fid>** (a child reports stuck): a clean end state — inform the user (no write anywhere), then re-dispatch with the recorded conclusions folded into the new objective. → Continuation & Resume
-- **FEATURE_INTEGRATION** (all feature tasks done / user asks to sync): merge the feature branch into `main` as the main agent's own bookkeeping; the feature branch survives. → Worktree Model
-</EXTREMELY-IMPORTANT>
+**Detailed sections:** [Request Routing](#request-routing-main-agents-first-decision) · [Worktree Model](#worktree-model) · [Dispatch Package](#dispatch-package-must-template) · [Continuation & Resume](#continuation--resume-four-line-template) · [orch-lite-executor handbook](../orch-lite-executor/SKILL.md)
 
-**Child side**: after receiving a dispatch, the child follows its own skill, [orch-lite-executor](../orch-lite-executor/SKILL.md) — standard flow, commit discipline, reporting format.
+### NEW_TASK — user submits a request
+
+1. **Check state, then declare the plan.** Check for a still-running child (your unreturned dispatches + `git worktree list`) — this decides `chat` vs `task` vs `resume`. Output the `[routing]` line; for `task`, state the orchestration plan (tasks, branches, dependencies) before dispatching. Pure chat / reading-to-answer is handled directly; any write/modify is dispatched in the background so the user stays unblocked. See [Request Routing](#request-routing-main-agents-first-decision).
+2. **Reuse the feature's history.** One feature = one long-lived `feature/<fid>` branch; `git log feature/<fid>` is its memory, and the conversation carries the agent id for resume. Prior work shapes the new objective instead of being re-derived. See [Dispatch Package](#dispatch-package-must-template) and [Continuation & Resume](#continuation--resume-four-line-template).
+3. **Isolate by construction.** Every dispatched **write** task runs in its own worktree (`.worktrees/<feature_id>/`) prepared before dispatch; a **read-only** task needs no worktree and reads the project directly. `main` is never a child's write area — children never commit on main; only the main agent touches it (integration merges + bookkeeping). See [Worktree Model](#worktree-model).
+4. **Dispatch and stay unblocked.** Send the child the Dispatch Package in the background, then end the turn. The child commits incrementally as `<feature_id>` before reporting (the worktree is disposable). See [Dispatch Package](#dispatch-package-must-template) and the [orch-lite-executor handbook](../orch-lite-executor/SKILL.md).
+
+**Precautions**
+- If write-task isolation cannot be prepared, stop and report — never fall back to writing in the primary tree.
+- Related-but-independent work still parallelizes; only a shared file or a true output dependency serializes.
+
+### DONE `<fid>` — a child reports success
+
+1. Report to the user — no cleanup step; gc reaps the checkout.
+
+### STUCK `<fid>` — a child reports stuck
+
+1. Inform the user (no write anywhere) — STUCK is a clean end state.
+2. Re-dispatch with the recorded conclusions folded into the new objective. See [Continuation & Resume](#continuation--resume-four-line-template).
+
+**Precaution:** never just re-run the same package.
+
+### FEATURE_INTEGRATION — all feature tasks done / user asks to sync
+
+1. Merge the feature branch into `main` as the main agent's own bookkeeping.
+2. The feature branch survives (never deleted). See [Worktree Model](#worktree-model).
+
+**Child side:** after receiving a dispatch, the child follows [orch-lite-executor](../orch-lite-executor/SKILL.md) — standard flow, commit discipline, reporting format.
+
+</EXTREMELY-IMPORTANT>
 
 ---
 
