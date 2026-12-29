@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
-"""PreToolUse hook: validate the fenced-JSON dispatch package in the prompt.
+"""PreToolUse hook: validate the dispatch's isolation and safety facts.
 
-Target contract: the gate checks the package's SHAPE — a fenced-JSON block
-present and valid, the required fields (feature_id / objective /
-acceptance_criteria), the handbook-pointer line, and the
-optional `worktree` checks (shape + directory existence). There is no
-`role` (the dispatch tool IS the role) and no `reuses` (reuse is
-`git log feature/<fid>`). The feature_id slug rule keeps it a safe
-branch/worktree name.
+The gate does NOT enforce the dispatch package format (fenced JSON, required
+fields). It checks the facts a dispatch must get right:
+
+- `feature_id`: must be identifiable — preferably from the JSON dispatch
+  package when one parses, otherwise from an explicit field (`feature_id: <id>`
+  or `feature_id=<id>`) in the dispatch text — and must match the slug rule
+  (`^[a-z0-9][a-z0-9._-]*$`), because it names the `feature/<feature_id>`
+  branch and the `.worktrees/<feature_id>` worktree.
+- optional `worktree`: when present (a write task), it must equal
+  `.worktrees/<feature_id>`, the directory must exist, and the branch checked
+  out there must be `feature/<feature_id>`. Absent → read-only task, no
+  worktree checks.
+- handbook pointer: the dispatch content must mention
+  `skills/orch-lite-executor/SKILL.md` (presence only, not necessarily first).
 
 The Agent tool's `description` is NOT validated: it describes the task, it is
 not an internal task identifier, so it is not required to equal `feature_id`.
@@ -43,20 +50,11 @@ import json
 import re
 import subprocess
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Optional
 
 # ---- Gate contract constants (single source; session-init renders from these) ----
 
-# Required dispatch-package fields. `role` and `reuses` are deleted: the
-# dispatch tool (Agent vs Explore) is the role; reuse is `git log feature/<fid>`.
-REQUIRED_FIELDS = ("feature_id", "objective", "acceptance_criteria")
-
-# The background nature of a dispatch is NOT part of the gate contract
-# (1.3.4, owner decision "inform, not restrict"): the platform owns whether a
-# dispatch runs in the background, and SKILL.md DESCRIBES that fact to the
-# main agent (invariant 1). The gate inspects no tool_input flag for it.
-
-# Handbook path: the prompt's first instruction must point the child here.
+# Handbook path: the dispatch content must point the child at its handbook.
 HANDBOOK_PATH = "skills/orch-lite-executor/SKILL.md"
 
 # Slug rule: feature_id names the feature/<fid> branch and the
@@ -66,36 +64,37 @@ FEATURE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 # Worktree convention: an optional package field naming a pre-created worktree.
 WORKTREE_PREFIX = ".worktrees/"
 
-# A fenced block: ```<lang>\n<content>``` (lang optional, content non-greedy
-# up to the first closing fence). Inline ```spans``` without a newline after
-# the language tag never match.
-FENCE_RE = re.compile(r"```([A-Za-z0-9_-]*)[ \t]*\r?\n(.*?)```", re.DOTALL)
+# Feature branch convention: the worktree's checked-out branch must match.
+BRANCH_PREFIX = "feature/"
 
-NO_BLOCK_REASON = (
-    "Dispatch rejected: no ```json fenced block found in the prompt. The "
-    "dispatch package format is defined in " + HANDBOOK_PATH + " and the "
-    "orch-lite SKILL.md Dispatch Package template — re-send the call with "
-    "the fenced-JSON package embedded in the prompt"
+# Explicit key/value field forms accepted when the JSON package does not parse.
+# Only an explicit key (`feature_id: ...`, `feature_id=...`, with optional
+# quotes) counts — incidental paths/IDs in prose are never dispatch config.
+_FIELD_VALUE = r"""([^\s"'`,;)\]}]+)"""
+_FEATURE_ID_KV_RE = re.compile(
+    r"""(?<![A-Za-z0-9_])["']?feature_id["']?\s*[:=]\s*["']?""" + _FIELD_VALUE,
+    re.IGNORECASE,
+)
+_WORKTREE_KV_RE = re.compile(
+    r"""(?<![A-Za-z0-9_])["']?worktree["']?\s*[:=]\s*["']?""" + _FIELD_VALUE,
+    re.IGNORECASE,
 )
 
-INVALID_JSON_REASON = "dispatch fenced block is not valid JSON"
+MISSING_FEATURE_ID_REASON = (
+    "Dispatch rejected: could not identify feature_id in the dispatch content. "
+    "Provide it explicitly (in the JSON dispatch package or as "
+    "'feature_id: <id>') — feature_id names the feature/<feature_id> branch "
+    "and the .worktrees/<feature_id> worktree"
+)
 
 MISSING_HANDBOOK_REASON = (
-    "Dispatch rejected: the prompt never points the child at its handbook. "
-    "The first instruction must tell it to read " + HANDBOOK_PATH + " — see "
-    "the Dispatch Package template in the orch-lite SKILL.md"
+    "Dispatch rejected: the dispatch content never points the child at its "
+    "handbook. Include " + HANDBOOK_PATH + " in the prompt — see the Dispatch "
+    "Package template in the orch-lite SKILL.md"
 )
 
 
-def _missing_fields_reason(missing) -> str:
-    return (
-        "Dispatch package missing required field(s): "
-        + ", ".join(missing)
-        + " — see the Dispatch Package template in the orch-lite SKILL.md"
-    )
-
-
-def _slug_reason(feature_id: str) -> str:
+def _slug_reason(feature_id) -> str:
     return (
         "Dispatch rejected: feature_id %r must match "
         "^[a-z0-9][a-z0-9._-]*$ (it names the feature/<feature_id> branch "
@@ -117,6 +116,15 @@ def _worktree_missing_reason(value) -> str:
         "Dispatch rejected: worktree %r does not exist in the project root — "
         "create it first (`worktree create --feature-id <fid>`); a write task "
         "must have its isolation workspace before it is dispatched" % (value,)
+    )
+
+
+def _worktree_branch_reason(value, actual: Optional[str], expected: str) -> str:
+    found = actual if actual else "(none — not a git checkout or detached HEAD)"
+    return (
+        "Dispatch rejected: worktree %r is checked out on branch %r, expected "
+        "%r — the isolation worktree must be on its feature branch"
+        % (value, found, expected)
     )
 
 
@@ -147,62 +155,121 @@ def _project_root(cwd: Optional[str]) -> Path:
     return base
 
 
-def find_dispatch_block(text: str) -> Optional[str]:
-    """First ```json block; else the first fenced block mentioning feature_id."""
-    blocks = FENCE_RE.findall(text or "")
-    for lang, content in blocks:
-        if lang.lower() == "json":
-            return content
-    for _lang, content in blocks:
-        if "feature_id" in content:
-            return content
+def _checked_out_branch(worktree_path: Path) -> Optional[str]:
+    """Actual checked-out branch of `worktree_path`, or None when unknown."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(worktree_path), "branch", "--show-current"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.strip() or None
+
+
+def _find_json_package(text: str) -> Optional[dict]:
+    """Return the JSON dispatch object carrying `feature_id`, if one parses.
+
+    Fenced code blocks are tried first (preferring the existing JSON package),
+    then any embedded JSON object. A malformed block simply yields None so the
+    explicit key/value fallback can take over.
+    """
+    text = text or ""
+    parts = text.split("```")
+    for chunk in parts[1::2]:
+        bodies = [chunk]
+        if "\n" in chunk:
+            first_line, rest = chunk.split("\n", 1)
+            if first_line.strip().lower() in ("json", ""):
+                bodies.insert(0, rest)
+        for body in bodies:
+            try:
+                obj = json.loads(body.strip())
+            except Exception:
+                continue
+            if isinstance(obj, dict) and "feature_id" in obj:
+                return obj
+
+    decoder = json.JSONDecoder()
+    idx = 0
+    while True:
+        idx = text.find("{", idx)
+        if idx == -1:
+            break
+        try:
+            obj, _end = decoder.raw_decode(text, idx)
+        except Exception:
+            idx += 1
+            continue
+        if isinstance(obj, dict) and "feature_id" in obj:
+            return obj
+        idx += 1
     return None
 
 
+def _extract_kv_fields(text: str) -> dict:
+    """Explicit key/value fields from plain dispatch text (fallback only)."""
+    fields = {}
+    m = _FEATURE_ID_KV_RE.search(text or "")
+    if m:
+        fields["feature_id"] = m.group(1)
+    m = _WORKTREE_KV_RE.search(text or "")
+    if m:
+        fields["worktree"] = m.group(1)
+    return fields
+
+
 def evaluate(prompt, cwd=None):
-    """Validate the dispatch package found in `prompt`.
+    """Validate the dispatch's isolation/safety facts found in `prompt`.
 
     Returns (allowed, reason): (True, "") when the call may proceed,
     (False, reason) with a human-readable deny reason otherwise.
     `cwd` is the project root the optional worktree path is resolved against.
     """
-    block = find_dispatch_block(prompt)
-    if block is None:
-        return False, NO_BLOCK_REASON
+    text = prompt if isinstance(prompt, str) else ""
 
-    try:
-        package = json.loads(block)
-    except Exception:
-        return False, INVALID_JSON_REASON
-    if not isinstance(package, dict):
-        package = {}  # valid JSON but not an object → all required fields missing
+    package = _find_json_package(text)
+    if package is not None and "feature_id" in package:
+        feature_id = package.get("feature_id")
+        worktree = package.get("worktree")
+    else:
+        fields = _extract_kv_fields(text)
+        feature_id = fields.get("feature_id")
+        worktree = fields.get("worktree")
 
-    missing = [f for f in REQUIRED_FIELDS if f not in package]
-    if missing:
-        return False, _missing_fields_reason(missing)
-
-    feature_id = package.get("feature_id")
+    if feature_id is None or (
+        isinstance(feature_id, str) and not feature_id.strip()
+    ):
+        return False, MISSING_FEATURE_ID_REASON
     if not isinstance(feature_id, str) or not FEATURE_ID_RE.match(feature_id):
         return False, _slug_reason(feature_id)
 
-    # Handbook-first: some line in the prompt must point the child at its
-    # handbook path (the dispatch template carries it as the first
-    # instruction).
-    if HANDBOOK_PATH not in (prompt or ""):
+    # Handbook pointer: the dispatch content must mention the path (presence
+    # only — it need not be the first instruction or a line of its own).
+    if HANDBOOK_PATH not in text:
         return False, MISSING_HANDBOOK_REASON
 
-    # Optional worktree checks: the value must match the feature's worktree
-    # shape and the directory must already exist (created by the CLI at T1).
-    # A write task carries the worktree field; a read-only task carries none
-    # and needs no isolation workspace.
-    worktree = package.get("worktree")
+    # Optional worktree checks: shape, directory existence, and the actual
+    # checked-out branch. A write task carries the worktree field; a read-only
+    # task carries none and needs no isolation workspace.
     if worktree is not None:
         expected = WORKTREE_PREFIX + feature_id
         if worktree != expected:
             return False, _worktree_shape_reason(worktree)
         base = _project_root(cwd)
-        if not (base / worktree).is_dir():
+        worktree_path = base / worktree
+        if not worktree_path.is_dir():
             return False, _worktree_missing_reason(worktree)
+        expected_branch = BRANCH_PREFIX + feature_id
+        actual_branch = _checked_out_branch(worktree_path)
+        if actual_branch != expected_branch:
+            return False, _worktree_branch_reason(
+                worktree, actual_branch, expected_branch
+            )
 
     return True, ""
 

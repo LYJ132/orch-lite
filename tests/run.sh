@@ -121,12 +121,12 @@ print(json.dumps({"tool_name": tool_name, "tool_input": ti}))
 PY
 }
 
-# Target contract (1.3.0): required fields are feature_id / objective /
-# acceptance_criteria — role and reuses are deleted, task_id is gone.
+# Standard dispatch package (the main agent's convention; the hook only
+# extracts feature_id/worktree from it and does not enforce its format).
 PKG_OK='{"feature_id": "probe-1", "objective": "o", "acceptance_criteria": ["a"]}'
 PKG_FID="probe-1"
 
-# Handbook-first line every dispatch prompt must carry (v5 gate).
+# Handbook pointer every dispatch content must carry (presence only).
 HANDBOOK_LINE='MANDATORY FIRST ACTION: read skills/orch-lite-executor/SKILL.md (your handbook).'
 
 fenced_prompt() {  # $1=fenced payload content; appends the handbook-first line
@@ -140,9 +140,8 @@ fenced_prompt_nohb() {  # same, WITHOUT the handbook-first line (gate-negative)
 # Run dispatch-validate from a different cwd (the gate resolves the optional
 # worktree path from the process cwd = project root, as in a live session).
 dv_run_in() {  # $1=cwd, $2=event json
-  ( cd "$1" && printf '%s' "$2" | python3 "$SKILL_DIR/hooks/dispatch-validate.py" 2>"$DV_ERR_FILE" )
+  DV_STDOUT="$( ( cd "$1" && printf '%s' "$2" | python3 "$SKILL_DIR/hooks/dispatch-validate.py" 2>"$DV_ERR_FILE" ) )"
   DV_RC=$?
-  DV_STDOUT=""
   DV_STDERR="$(cat "$DV_ERR_FILE")"
 }
 
@@ -183,109 +182,163 @@ for event in ("SessionStart", "PreToolUse"):
 PY
 }
 
-# --- Hook 1: dispatch-validate (matrix 1.1–1.12, v4 exit-code contract) ---
+# --- Hook 1: dispatch-validate (isolation/safety facts only) ---
 
-case_1_1() { dv_run "$(agent_event Agent "$(fenced_prompt "$PKG_OK")" true)"; expect_pass; }
+case_1_1() {
+  # Standard JSON package with complete info (read-only: no worktree) -> pass
+  dv_run "$(agent_event Agent "$(fenced_prompt "$PKG_OK")" true)"
+  expect_pass
+}
 
 case_1_2() {
-  local pkg='{"feature_id": "probe-1", "acceptance_criteria": ["a"]}'
-  dv_run "$(agent_event Agent "$(fenced_prompt "$pkg")" true)"
-  expect_deny "required field(s): objective"
+  # Non-JSON text but recognizable valid feature_id + handbook path -> pass
+  local prompt='probe-1. You are a dispatched child executor.
+feature_id: probe-1
+First action: read skills/orch-lite-executor/SKILL.md (your handbook).'
+  dv_run "$(agent_event Agent "$prompt" true)"
+  expect_pass
 }
 
 case_1_3() {
-  # 1.3.0: the slug rule is enforced — feature_id names the feature/<fid>
-  # branch and the .worktrees/<fid> worktree, so a bad format denies.
+  # Malformed JSON but recognizable necessary info -> pass
+  local prompt='context
+
+```json
+{"feature_id": "probe-1", "objective": "o",, broken}
+```
+
+Read skills/orch-lite-executor/SKILL.md (your handbook).'
+  dv_run "$(agent_event Agent "$prompt" true)"
+  expect_pass
+}
+
+case_1_4() {
+  # Missing feature_id -> block
+  local pkg='{"objective": "o", "acceptance_criteria": ["a"]}'
+  dv_run "$(agent_event Agent "$(fenced_prompt "$pkg")" true)"
+  expect_deny "could not identify feature_id"
+}
+
+case_1_5() {
+  # Invalid feature_id slug -> block
   local pkg="{\"feature_id\": \"Bad_Branch!\", \"objective\": \"o\", \"acceptance_criteria\": [\"a\"]}"
   dv_run "$(agent_event Agent "$(fenced_prompt "$pkg")" true)"
   expect_deny "must match"
 }
 
-case_1_4() {
-  dv_run "$(agent_event Agent "just prose, no fences here" true)"
-  expect_deny "no \`\`\`json fenced block"
-}
-
-case_1_5() {
-  dv_run "$(agent_event Agent "$(fenced_prompt '{"task_id": broken,,,}')" true)"
-  expect_deny "not valid JSON"
-}
-
 case_1_6() {
+  # Missing handbook path -> block
+  dv_run "$(agent_event Agent "$(fenced_prompt_nohb "$PKG_OK")" true)"
+  expect_deny "handbook"
+  case "$DV_STDERR" in *skills/orch-lite-executor/SKILL.md*) : ;; *) printf 'deny must name the handbook path\n'; return 1 ;; esac
+}
+
+case_1_7() {
+  # Handbook path present but NOT the first instruction -> pass (presence only)
+  local prompt='probe-1. You are a dispatched child executor.
+
+```json
+'"$PKG_OK"'
+```
+
+Read skills/orch-lite-executor/SKILL.md (your handbook).'
+  dv_run "$(agent_event Agent "$prompt" true)"
+  expect_pass
+}
+
+case_1_8() {
+  # Read-only task with no worktree -> pass
+  local prompt='probe-1. You are a dispatched child executor.
+feature_id=probe-1
+Read skills/orch-lite-executor/SKILL.md'
+  dv_run "$(agent_event Agent "$prompt" true)"
+  expect_pass
+}
+
+case_1_9() {
+  # Worktree path mismatch -> block
+  local pkg="{\"feature_id\": \"probe-1\", \"objective\": \"o\", \"acceptance_criteria\": [\"a\"], \"worktree\": \".worktrees/some-other-fid\"}"
+  dv_run "$(agent_event Agent "$(fenced_prompt "$pkg")" true)"
+  expect_deny "worktree field must be"
+}
+
+case_1_10() {
+  # Worktree shape right but directory missing -> block
+  local d pkg
+  d="$(mktemp -d)" || return 1
+  TMP_DIRS+=("$d")
+  pkg="{\"feature_id\": \"probe-1\", \"objective\": \"o\", \"acceptance_criteria\": [\"a\"], \"worktree\": \".worktrees/probe-1\"}"
+  dv_run_in "$d" "$(agent_event Agent "$(fenced_prompt "$pkg")" true)"
+  expect_deny "does not exist"
+}
+
+case_1_11() {
+  # Worktree directory exists but branch mismatches -> block
+  local d pkg
+  d="$(wt_repo)" || return 1
+  mkdir -p "$d/.worktrees" || return 1
+  git -C "$d" worktree add -q -b feature/other "$d/.worktrees/probe-1" || return 1
+  pkg="{\"feature_id\": \"probe-1\", \"objective\": \"o\", \"acceptance_criteria\": [\"a\"], \"worktree\": \".worktrees/probe-1\"}"
+  dv_run_in "$d" "$(agent_event Agent "$(fenced_prompt "$pkg")" true)"
+  expect_deny "checked out on branch"
+}
+
+case_1_12() {
+  # Worktree directory exists and branch matches -> pass
+  local d pkg
+  d="$(wt_repo)" || return 1
+  wt_cli "$d" worktree create --feature-id probe-1 >/dev/null || return 1
+  pkg="{\"feature_id\": \"probe-1\", \"objective\": \"o\", \"acceptance_criteria\": [\"a\"], \"worktree\": \".worktrees/probe-1\"}"
+  dv_run_in "$d" "$(agent_event Agent "$(fenced_prompt "$pkg")" true)"
+  expect_pass
+}
+
+case_1_13() {
+  # Invoked from a repo subdirectory: worktree at repo root + matching branch -> pass
+  local d pkg
+  d="$(wt_repo)" || return 1
+  wt_cli "$d" worktree create --feature-id probe-1 >/dev/null || return 1
+  mkdir -p "$d/sub/dir" || return 1
+  pkg="{\"feature_id\": \"probe-1\", \"objective\": \"o\", \"acceptance_criteria\": [\"a\"], \"worktree\": \".worktrees/probe-1\"}"
+  dv_run_in "$d/sub/dir" "$(agent_event Agent "$(fenced_prompt "$pkg")" true)"
+  expect_pass
+}
+
+case_1_14() {
+  # Incidental paths/IDs in prose are NOT dispatch config -> missing feature_id block
+  local prompt='Please inspect .worktrees/probe-1 and branch feature/probe-1 for login-fix.
+Read skills/orch-lite-executor/SKILL.md (your handbook).'
+  dv_run "$(agent_event Agent "$prompt" true)"
+  expect_deny "could not identify feature_id"
+}
+
+case_1_15() {
+  # Background flag absent / false / true are all ignored -> pass
+  dv_run "$(agent_event Agent "$(fenced_prompt "$PKG_OK")" absent)"
+  expect_pass
+  dv_run "$(agent_event Agent "$(fenced_prompt "$PKG_OK")" false)"
+  expect_pass
+  dv_run "$(agent_event Agent "$(fenced_prompt "$PKG_OK")" true)"
+  expect_pass
+}
+
+case_1_16() {
+  # Retired instance_id field ignored -> pass
   local pkg="{\"feature_id\": \"probe-1\", \"objective\": \"o\", \"acceptance_criteria\": [\"a\"], \"instance_id\": \"retired-ignorer\"}"
   dv_run "$(agent_event Agent "$(fenced_prompt "$pkg")" true)"
   expect_pass
 }
 
-case_1_7() {
-  # Real-shaped Agent tool_input (description/prompt/subagent_type;
-  # pre-3.19.1 runtimes also carried run_in_background),
-  # no fenced JSON → deny, never crash.
-  local ev
-  ev="$(agent_event Agent 'Dispatch the login fix.
-No package here — this shape is what the platform actually sends.' true)"
-  dv_run "$ev"
-  expect_deny "no \`\`\`json fenced block"
-}
-
-case_1_8() {
-  # Malformed stdin → fail-open: exit 0, empty stdout, one-line stderr
-  # diagnostic (v4 contract; never blocks the call).
-  # (No NUL bytes: bash command substitution silently drops them.)
-  local out rc=0
-  out="$(printf '%s' 'not json {{{ %%%' | python3 hooks/dispatch-validate.py 2>"$DV_ERR_FILE")" || rc=$?
-  [ "$rc" -eq 0 ] || { printf 'expected exit 0 (fail-open), got %s\n' "$rc"; return 1; }
-  [ -z "$out" ] || { printf 'expected empty stdout, got %s\n' "$out"; return 1; }
-  grep -q "failing open" "$DV_ERR_FILE" || { printf 'expected fail-open diagnostic on stderr, got: %s\n' "$(cat "$DV_ERR_FILE")"; return 1; }
-  out="$(printf '\xff\xfe\x80binary-invalid-utf8' | python3 hooks/dispatch-validate.py 2>/dev/null)" || return 1
-  [ -z "$out" ]
-}
-
-case_1_9() {
+case_1_17() {
+  # Task alias -> pass
   dv_run "$(agent_event Task "$(fenced_prompt "$PKG_OK")" true)"
   expect_pass
 }
 
-case_1_10() {
-  # slug-legal feature_id (payment) + matching description -> allow
-  local pkg='{"feature_id": "payment", "objective": "o", "acceptance_criteria": ["a"]}'
-  dv_run "$(agent_event Agent "$(fenced_prompt "$pkg")" true payment)"
-  expect_pass
-}
-
-case_1_11() {
-  # The >=3.19.1 shape (no flag in tool_input): passes — the gate never
-  # inspects the flag (1.3.4).
-  dv_run "$(agent_event Agent "$(fenced_prompt "$PKG_OK")" absent)"
-  expect_pass
-}
-
-case_1_12() {
-  # The legacy foreground shape passes too: the gate never inspects the flag
-  # (1.3.4, owner decision "inform, not restrict" — backgroundness is
-  # described in SKILL.md, not enforced here).
-  dv_run "$(agent_event Agent "$(fenced_prompt "$PKG_OK")" false)"
-  expect_pass
-}
-
-case_1_15() {
-  # no handbook-first instruction -> deny
-  dv_run "$(agent_event Agent "$(fenced_prompt_nohb "$PKG_OK")" true)"
-  expect_deny "handbook-first instruction"
-  case "$DV_STDERR" in *skills/orch-lite-executor/SKILL.md*) : ;; *) printf 'deny must name the handbook path\n'; return 1 ;; esac
-}
-
-# --- worktree checks (the description binding is GONE) ---
-
-case_1_26() {
-  # description != feature_id -> ALLOW: the description describes the task,
-  # it is not an internal task identifier, so it is not bound to feature_id.
+case_1_18() {
+  # description != feature_id / absent -> pass (description is free-form)
   dv_run "$(agent_event Agent "$(fenced_prompt "$PKG_OK")" true some-other-desc)"
   expect_pass
-}
-
-case_1_27() {
-  # description absent from tool_input -> ALLOW (no binding to violate)
   local ev prompt
   prompt="$(fenced_prompt "$PKG_OK")"
   ev="$(python3 - "$prompt" <<'PY'
@@ -297,59 +350,44 @@ PY
   expect_pass
 }
 
-case_1_28() {
-  # worktree field of the wrong shape -> deny
-  local pkg="{\"feature_id\": \"probe-1\", \"objective\": \"o\", \"acceptance_criteria\": [\"a\"], \"worktree\": \".worktrees/some-other-fid\"}"
-  dv_run "$(agent_event Agent "$(fenced_prompt "$pkg")" true)"
-  expect_deny "worktree field must be"
+case_1_19() {
+  # Malformed stdin -> fail-open: exit 0, empty stdout, one-line stderr
+  # diagnostic (v4 contract; never blocks the call).
+  # (No NUL bytes: bash command substitution silently drops them.)
+  local out rc=0
+  out="$(printf '%s' 'not json {{{ %%%' | python3 hooks/dispatch-validate.py 2>"$DV_ERR_FILE")" || rc=$?
+  [ "$rc" -eq 0 ] || { printf 'expected exit 0 (fail-open), got %s\n' "$rc"; return 1; }
+  [ -z "$out" ] || { printf 'expected empty stdout, got %s\n' "$out"; return 1; }
+  grep -q "failing open" "$DV_ERR_FILE" || { printf 'expected fail-open diagnostic on stderr, got: %s\n' "$(cat "$DV_ERR_FILE")"; return 1; }
+  out="$(printf '\xff\xfe\x80binary-invalid-utf8' | python3 hooks/dispatch-validate.py 2>/dev/null)" || return 1
+  [ -z "$out" ]
 }
 
-case_1_29() {
-  # worktree shape right but directory absent -> deny
-  local d pkg
-  d="$(mktemp -d)" || return 1
-  TMP_DIRS+=("$d")
-  pkg="{\"feature_id\": \"probe-1\", \"objective\": \"o\", \"acceptance_criteria\": [\"a\"], \"worktree\": \".worktrees/probe-1\"}"
-  dv_run_in "$d" "$(agent_event Agent "$(fenced_prompt "$pkg")" true)"
-  expect_deny "does not exist"
-}
-
-case_1_30() {
-  # worktree shape right + directory exists -> allow
-  local d pkg
-  d="$(mktemp -d)" || return 1
-  TMP_DIRS+=("$d")
-  mkdir -p "$d/.worktrees/probe-1" || return 1
-  pkg="{\"feature_id\": \"probe-1\", \"objective\": \"o\", \"acceptance_criteria\": [\"a\"], \"worktree\": \".worktrees/probe-1\"}"
-  dv_run_in "$d" "$(agent_event Agent "$(fenced_prompt "$pkg")" true)"
+case_1_20() {
+  # Broken tool_input shapes: pass (non-dict) or clean deny (no crash)
+  dv_run "$(printf '%s' '{"tool_name": "Agent", "tool_input": ["not","a","dict"]}')"
   expect_pass
+  dv_run "$(printf '%s' '{"tool_name": "Agent", "tool_input": {"prompt": 42, "run_in_background": "true"}}')"
+  expect_deny "could not identify feature_id"
 }
 
-case_1_31() {
-  # The worktree path is resolved against the REPOSITORY ROOT, not the
-  # process cwd: a session started in a repository subdirectory must still
-  # find <repo>/.worktrees/probe-1.
-  local d pkg
+case_1_21() {
+  # Key/value fallback extracts feature_id and worktree as well -> pass
+  local d prompt
   d="$(wt_repo)" || return 1
-  mkdir -p "$d/sub/dir" || return 1
-  mkdir -p "$d/.worktrees/probe-1" || return 1
-  pkg="{\"feature_id\": \"probe-1\", \"objective\": \"o\", \"acceptance_criteria\": [\"a\"], \"worktree\": \".worktrees/probe-1\"}"
-  dv_run_in "$d/sub/dir" "$(agent_event Agent "$(fenced_prompt "$pkg")" true)"
+  wt_cli "$d" worktree create --feature-id probe-1 >/dev/null || return 1
+  prompt='feature_id=probe-1
+worktree: .worktrees/probe-1
+Read skills/orch-lite-executor/SKILL.md'
+  dv_run_in "$d" "$(agent_event Agent "$prompt" true)"
   expect_pass
-}
-
-case_1_25() {
-  # feature_id is REQUIRED: a package without it denies (role/reuses/task_id
-  # are deleted fields, not optional ones)
-  local pkg='{"objective": "o", "acceptance_criteria": ["a"]}'
-  dv_run "$(agent_event Agent "$(fenced_prompt "$pkg")" true)"
-  expect_deny "required field(s): feature_id"
 }
 
 case_gate_notice() {
-  # Regression pin: the SessionStart GATE_NOTICE is rendered from the gate
-  # constants in dispatch-validate.py and names NO field outside them — the
-  # deleted fields (reuses / task_id / role) must never reappear.
+  # Regression pin: the SessionStart GATE_NOTICE describes the real checks
+  # (feature_id, optional worktree + branch, handbook path) and says the
+  # dispatch content format is not enforced — no JSON-format enforcement or
+  # deleted fields may reappear.
   local json
   json="$(printf '{}' | python3 hooks/session-init.py)" || return 1
   python3 - "$json" <<'PY'
@@ -361,9 +399,17 @@ j = ctx.find("\n\n--- ", i)
 notice = ctx[i:j if j != -1 else len(ctx)].strip()
 for banned in ("reuses", "task_id", "role"):
     assert banned not in notice, f"notice names deleted field: {banned}"
-for required in ("feature_id", "objective", "acceptance_criteria"):
-    assert required in notice, f"notice misses gate constant: {required}"
+for forbidden in ("objective", "acceptance_criteria", "fenced", "required field"):
+    assert forbidden not in notice.lower(), f"notice still claims format enforcement: {forbidden}"
+assert "json" not in notice.lower(), "notice still mentions JSON-format enforcement"
+assert "feature_id" in notice, "notice misses feature_id"
+assert "worktree" in notice, "notice misses worktree"
+assert ".worktrees/" in notice, "notice misses the worktree prefix"
+assert "feature/<feature_id>" in notice, "notice misses the branch rule"
 assert "skills/orch-lite-executor/SKILL.md" in notice, "notice misses the handbook path"
+assert "existing directory" in notice, "notice misses worktree existence"
+assert "matching feature/<feature_id> branch" in notice, "notice misses branch matching"
+assert "format is not enforced" in notice, "notice must state the format is not enforced"
 PY
 }
 
@@ -437,15 +483,6 @@ assert "git add .gitignore" not in src, "the hand-rolled .gitignore staging is b
 assert "--show-toplevel" in src, "the workspace verification step is missing"
 assert "STOP and report" in src, "the stop-and-report rule is missing"
 PY
-}
-
-# Fail-soft audit probe: structurally broken tool_input payloads must yield
-# the pass shape (exit 0, silent) or a clean deny — never a traceback.
-case_1_audit_shapes() {
-  dv_run "$(printf '%s' '{"tool_name": "Agent", "tool_input": ["not","a","dict"]}')"
-  expect_pass
-  dv_run "$(printf '%s' '{"tool_name": "Agent", "tool_input": {"prompt": 42, "run_in_background": "true"}}')"
-  expect_deny "no \`\`\`json fenced block"  # non-str prompt coerced; still a deny, no crash
 }
 
 # --- Hook 3: session-init (matrix 3.1–3.6) + fail-soft audit ---
@@ -1733,10 +1770,10 @@ case_ln_launcher_e2e() {
     printf 'valid package via launcher: expected exit 0, got %s\n' "$rc"
     return 1
   fi
-  ev="$(agent_event Agent "$(fenced_prompt '{"feature_id": "probe-1", "acceptance_criteria": ["a"]}')" true)"
+  ev="$(agent_event Agent "$(fenced_prompt '{"objective": "o", "acceptance_criteria": ["a"]}')" true)"
   printf '%s' "$ev" | sh bin/orch-lite pre-tool-use >/dev/null 2>&1 && rc=0 || rc=$?
   if [ "$rc" -ne 2 ]; then
-    printf 'invalid package via launcher: expected exit 2, got %s\n' "$rc"
+    printf 'invalid dispatch (missing feature_id) via launcher: expected exit 2, got %s\n' "$rc"
     return 1
   fi
 }
@@ -1792,31 +1829,31 @@ case_ln_cmd_twin() {
 
 run_case "FM.1   SKILL.md YAML frontmatter parses"        case_fm_parse
 run_case "HK.1    hooks.json strict schema: parses, no extra top-level keys" case_hooks_manifest
-run_case "1.1    valid fenced package + background"       case_1_1
-run_case "1.2    missing objective -> deny"               case_1_2
-run_case "1.3    bad-format feature_id -> deny (slug rule)" case_1_3
-run_case "1.4    no fenced block -> deny"                 case_1_4
-run_case "1.5    malformed fenced JSON -> deny"           case_1_5
-run_case "1.6    retired instance_id ignored -> allow"    case_1_6
-run_case "1.7    real-shaped no-fence input -> deny"      case_1_7
-run_case "1.8    malformed stdin -> fail-open exit 0"        case_1_8
-run_case "1.9    Task alias + valid package -> allow"     case_1_9
-run_case "1.10   slug-legal feature_id + matching description -> allow" case_1_10
-run_case "1.11   background absent -> allow (flag not inspected)" case_1_11
-run_case "1.12   run_in_background=false -> allow (flag not inspected)" case_1_12
-run_case "1.15   handbook-first missing -> deny"          case_1_15
-run_case "1.25   feature_id missing -> deny (required)"   case_1_25
-run_case "1.26   description != feature_id -> allow (binding removed)" case_1_26
-run_case "1.27   description absent -> allow (binding removed)"      case_1_27
-run_case "1.28   worktree wrong shape -> deny"            case_1_28
-run_case "1.29   worktree dir missing -> deny"            case_1_29
-run_case "1.30   worktree shape + dir exist -> allow"     case_1_30
-run_case "1.31   worktree path resolved against the repo root (not the cwd)" case_1_31
-run_case "GATE   GATE_NOTICE rendered from gate constants, no deleted fields" case_gate_notice
+run_case "1.1    standard JSON package complete -> pass"   case_1_1
+run_case "1.2    non-JSON text with feature_id + handbook -> pass" case_1_2
+run_case "1.3    malformed JSON with recognizable info -> pass" case_1_3
+run_case "1.4    missing feature_id -> block"             case_1_4
+run_case "1.5    invalid feature_id slug -> block"        case_1_5
+run_case "1.6    missing handbook path -> block"          case_1_6
+run_case "1.7    handbook not first instruction -> pass"  case_1_7
+run_case "1.8    read-only task with no worktree -> pass" case_1_8
+run_case "1.9    worktree path mismatch -> block"         case_1_9
+run_case "1.10   worktree dir missing -> block"           case_1_10
+run_case "1.11   worktree branch mismatch -> block"       case_1_11
+run_case "1.12   worktree dir exists + branch matches -> pass" case_1_12
+run_case "1.13   repo subdirectory with worktree at root -> pass" case_1_13
+run_case "1.14   incidental IDs/paths in prose not config -> block" case_1_14
+run_case "1.15   background flag absent/false/true ignored -> pass" case_1_15
+run_case "1.16   retired instance_id ignored -> allow"    case_1_16
+run_case "1.17   Task alias + valid package -> allow"     case_1_17
+run_case "1.18   description != feature_id / absent -> allow" case_1_18
+run_case "1.19   malformed stdin -> fail-open exit 0"     case_1_19
+run_case "1.20   dispatch-validate broken shapes"         case_1_20
+run_case "1.21   key/value fallback extracts worktree -> pass" case_1_21
+run_case "GATE   GATE_NOTICE describes real checks, no format enforcement" case_gate_notice
 run_case "ROUTE  Step 0 routing line is a MUST (B), three states" case_route_must
 run_case "ISO    write task -> worktree; read-only -> none; no primary-tree fallback" case_isolation_rules
 run_case "GIT    executor bootstrap: reuse-first, safe init, no .gitignore overwrite" case_git_bootstrap_rules
-run_case "audit  dispatch-validate broken shapes"         case_1_audit_shapes
 run_case "3.3    missing Request Routing -> fallback"     case_3_3
 run_case "3.6    missing Dispatch Package -> fallback"    case_3_6
 run_case "3.5    contract sections byte-identical"        case_3_5

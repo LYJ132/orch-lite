@@ -131,15 +131,13 @@ def _load_gate_module():
 try:
     _GATE = _load_gate_module()
     GATE_NOTICE = (
-        "Dispatch gate: every Agent dispatch is hook-validated — its package "
-        "must carry the required fields ("
-        + ", ".join(_GATE.REQUIRED_FIELDS)
-        + ") and its first instruction must tell the child to read "
-        + _GATE.HANDBOOK_PATH
-        + "; a write task adds its worktree ("
-        + _GATE.WORKTREE_PREFIX + "<feature_id>, the directory must exist), "
-        "a read-only task carries no worktree. "
-        "Dispatches missing any of this are blocked before they run."
+        "Dispatch gate: the hook checks the dispatch's feature_id (valid "
+        "slug), the optional worktree ("
+        + _GATE.WORKTREE_PREFIX + "<feature_id>, existing directory, matching "
+        + _GATE.BRANCH_PREFIX + "<feature_id> branch), and the executor "
+        "handbook path " + _GATE.HANDBOOK_PATH + ". A write task must provide "
+        "its worktree; a read-only task does not need one. The dispatch "
+        "content format is not enforced."
     )
 except Exception:
     GATE_NOTICE = (
