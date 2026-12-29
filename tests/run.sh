@@ -568,7 +568,7 @@ def skill_slice(lines, prefix):
 
 lines = open(sys.argv[2]).read().splitlines()
 for prefix, label in (
-    ("## 5 Invariants (memorize)", "5 Invariants (memorize)"),
+    ("## Main Agent Loop (memorize)", "Main Agent Loop (memorize)"),
     ("## Request Routing", "Request Routing"),
     ("## Dispatch Package (MUST template)", "Dispatch Package (MUST template)"),
 ):
@@ -576,7 +576,30 @@ for prefix, label in (
     hh, sh = hashlib.sha256(h.encode()).hexdigest(), hashlib.sha256(s.encode()).hexdigest()
     if h != s or hh != sh:
         sys.exit(f"{label} not byte-identical (hook {hh[:12]} vs skill {sh[:12]})")
-print("all three segments byte-identical")
+
+# The injected Main Agent Loop must carry the reorganized action skeleton
+# (invariants + mental-model content woven in), in injection order, with the
+# retired standalone sections gone.
+loop = hook_segment("Main Agent Loop (memorize)")
+for token in (
+    "NEW_TASK", "DONE <fid>", "STUCK <fid>", "FEATURE_INTEGRATION",
+    "Check state, then declare the plan",
+    "Every dispatched **write** task runs in its own worktree",
+    "children never commit on main", "no state file",
+    "orch-lite-executor",
+):
+    assert token in loop, f"injected Main Agent Loop lacks {token!r}"
+for stale in (
+    "5 Invariants (memorize)", "Mental Model",
+    "Main Agent Action Table", "Communication Model",
+):
+    assert stale not in ctx, f"stale section token in injected payload: {stale!r}"
+assert (
+    ctx.index("--- Main Agent Loop (memorize) (from SKILL.md) ---")
+    < ctx.index("--- Request Routing (from SKILL.md) ---")
+    < ctx.index("--- Dispatch Package (MUST template) (from SKILL.md) ---")
+), "contract sections injected out of order"
+print("all three segments byte-identical; Main Agent Loop content intact")
 PY
 }
 
@@ -1856,7 +1879,7 @@ run_case "ISO    write task -> worktree; read-only -> none; no primary-tree fall
 run_case "GIT    executor bootstrap: reuse-first, safe init, no .gitignore overwrite" case_git_bootstrap_rules
 run_case "3.3    missing Request Routing -> fallback"     case_3_3
 run_case "3.6    missing Dispatch Package -> fallback"    case_3_6
-run_case "3.5    contract sections byte-identical"        case_3_5
+run_case "3.5    contract sections byte-identical + Main Agent Loop injected" case_3_5
 run_case "audit  session-init garbage stdin -> exit 0"    case_si_garbage_stdin
 run_case "audit  session-init empty stdin -> exit 0"      case_si_empty_stdin
 run_case "audit  session-init missing CLI -> exit 0"      case_si_audit_no_cli

@@ -7,7 +7,7 @@ description: "Lightweight orchestration skill for coding sessions. Routes every 
 
 <SUBAGENT-STOP>Dispatched child? Your handbook is the orch-lite-executor skill - read that instead.</SUBAGENT-STOP>
 
-**Runtime entry point.** Read "When to enable" + the 5 invariants mind-map, this file is self-contained. Process/history docs live outside the skill (`PROGRAMS/docs/lo-meta/`).
+**Runtime entry point.** Read "When to enable" + the Main Agent Loop mind-map, this file is self-contained. Process/history docs live outside the skill (`PROGRAMS/docs/lo-meta/`).
 
 ---
 
@@ -17,37 +17,28 @@ description: "Lightweight orchestration skill for coding sessions. Routes every 
 |---|---|
 | Applicable | A task runs in the background while the user freely submits more; multiple functions needed in parallel; homogeneous concurrency |
 | Not applicable | Needs full distributed scheduling / unlimited autonomy / complex state machine |
-| Default | A one-shot request still dispatches ONE child agent — the main session never does the work itself (invariant 2). **Split into parallel tasks when the decomposition check finds ≥2 independent work items; state the dependencies explicitly** |
+| Default | A one-shot request still dispatches ONE child agent — the main session never does the work itself (Main Agent Loop). **Split into parallel tasks when the decomposition check finds ≥2 independent work items; state the dependencies explicitly** |
 
 > Unsure → ask the user; OR, if the user has gone silent for ≥ 5 minutes, execute the best recoverable plan automatically.
 
 ---
 
-## 5 Invariants (memorize)
+## Main Agent Loop (memorize)
+
+The main agent coordinates only; every file-modifying step runs in a background child. Facts live in git and the conversation — no state file.
 
 <EXTREMELY-IMPORTANT>
-1. **Check state, then declare the plan.** A child still running (your own unreturned dispatches + `git worktree list`)? That decides `chat` vs `task` vs `resume`. Then state the orchestration (tasks, branches, dependencies) before dispatching — related-but-independent work still parallelizes. → Request Routing
-2. **Conversation in-chat, work dispatched.** Pure chat / reading-to-answer → handle directly. Any write/modify → dispatch a child via a fenced-JSON package (background, so the main session stays unblocked). → Request Routing, Dispatch Package
-3. **Isolation is by construction.** Every dispatched **write** task runs in its own worktree (`.worktrees/<feature_id>/`) — no exceptions; a **read-only** task needs no worktree and reads the project directly; `main` is never a child's write area; the main agent's own bookkeeping stays in the primary tree. → Worktree Model
-4. **Children never commit on main.** `main` only receives integration merges, made by the main agent. → Worktree Model
-5. **Commit incrementally before reporting.** The worktree is disposable (gc reaps it); checkpoint-commit each completed segment as you go, so an error only redoes the failed tail. → orch-lite-executor skill
+- **NEW_TASK** (user submits a request):
+  1. **Check state, then declare the plan.** A child still running (your own unreturned dispatches + `git worktree list`)? That decides `chat` vs `task` vs `resume`. Output the `[routing]` line; for `task`, state the orchestration plan (tasks, branches, dependencies) before dispatching. Pure chat / reading-to-answer → handle directly; any write/modify → dispatch in the background, so the user stays unblocked. → Request Routing
+  2. **Reuse the feature's history.** One feature = one long-lived `feature/<fid>` branch; `git log feature/<fid>` is its memory, and the conversation carries the agent id for resume — prior work shapes the new objective instead of being re-derived. → Dispatch Package, Continuation & Resume
+  3. **Isolate by construction.** Every dispatched **write** task runs in its own worktree (`.worktrees/<feature_id>/`) prepared before dispatch; a **read-only** task needs no worktree and reads the project directly. `main` is never a child's write area — children never commit on main; only the main agent touches it (integration merges + bookkeeping). Prepare write-task isolation before dispatching; if it cannot be prepared, stop and report — never fall back to writing in the primary tree. → Worktree Model
+  4. **Dispatch and stay unblocked.** Send the child the Dispatch Package in the background, then end the turn. The child commits incrementally as `<feature_id>` before reporting (the worktree is disposable). → Dispatch Package, orch-lite-executor skill
+- **DONE <fid>** (a child reports success): report to the user — no cleanup step (gc reaps the checkout).
+- **STUCK <fid>** (a child reports stuck): a clean end state — inform the user (no write anywhere), then re-dispatch with the recorded conclusions folded into the new objective. → Continuation & Resume
+- **FEATURE_INTEGRATION** (all feature tasks done / user asks to sync): merge the feature branch into `main` as the main agent's own bookkeeping; the feature branch survives. → Worktree Model
 </EXTREMELY-IMPORTANT>
 
-**Action steps**
-- **NEW_TASK** (user submits a request): state check → orchestration declaration → reuse check (`git log feature/<fid>`) → isolation prep, write tasks only (`repo`, then `worktree create --feature-id <fid>`; on failure stop and report, never fall back to the primary tree) → dispatch via the Dispatch Package template (background Agent; `description` = short human-readable description; prompt = JSON block + task-specific context only) → end the turn. → Request Routing, Worktree Model, Dispatch Package
-- **DONE <fid>**: report to user — no cleanup step (gc reaps the checkout).
-- **STUCK <fid>**: STUCK is a clean end state — inform the user (no write anywhere), then re-dispatch with the recorded conclusions folded into the new objective (four-line resume template) — never just re-run the same package. → Continuation & Resume
-- **FEATURE_INTEGRATION** (all feature tasks done / user asks to sync): `worktree merge --feature-id <fid>` (clean → merge; conflicts → report + ask user); branch survives (never deleted). → Worktree Model
-
 **Child side**: after receiving a dispatch, the child follows its own skill, [orch-lite-executor](../orch-lite-executor/SKILL.md) — standard flow, commit discipline, reporting format.
-
----
-
-## Mental Model
-
-- Main dispatches a child; the child commits as `<feature_id>` in its write area — the worktree `.worktrees/<feature_id>/` for a write task, the project tree read-only for a read-only task.
-- One long-lived `feature/<feature_id>` branch per feature; integration is the main agent merging into `main` (never a child).
-- **No state file.** Every fact lives in git (branches, `git worktree list`, `git log/diff`), in the conversation (the dispatch result carries the agent id for resume), or in the platform's own affordances. "Which agent worked on what" = the branch history; "merged or not" = `git branch --merged`; "blocked, and why" = told to the user, recorded only on request.
 
 ---
 
@@ -70,13 +61,13 @@ Step 0 (MUST, every request — even a bare greeting): before acting, **you MUST
 
 1. **Is this pure conversation / reading to answer?** → `[routing] chat → handle directly`. Gate every read by its footprint: narrow reads (path known, ~≤3 files, a specific fact) → the main session reads directly; wide sweeps (unknown locations, many files, whole-directory scanning) → dispatch ONE read-only explore child (background) that returns conclusions, not file dumps. A read-only explore child writes nothing and does NOT need a worktree created or prepared (no worktree, branch, or commit) — so this is dispatch mechanics, not a new state: the routing states stay as written, and the gate only decides when reading escalates from chat to a read-only dispatch.
 2. **Is there a recent child agent that should continue this exact work?** → `[routing] resume <fid> (agent_<id>)`. A follow-up order for a feature whose child agent has already returned: wake the owning agent instead of dispatching fresh. Distinct from `task` (a first dispatch). Resume rule: `SendMessage(to: agent_<id>)` with the four-line SUPERSEDES order (Continuation & Resume) — the agent wakes with its context intact; every dispatch result names the id ("Use SendMessage with to: ... to continue this agent"). Hand off fresh (same `feature_id`, surviving conclusions into `STILL VALID`) only when the agent is worn (3+ orders), stuck, failed, or the id is no longer recoverable. Never chain unrelated features onto one agent. After a dispatch returns, carry the handle in the next routing line — `[routing] resume <fid> (agent_<id>)` is short and salient so compaction summaries keep it; a lost id self-heals via fresh-agent hand-off.
-3. **Otherwise: does the work need a delegated executor?** → `[routing] task → dispatch (background)`. Any write/modify MUST be delegated (invariant 2). The main agent must NOT wait: dispatches are background calls, so the user stays unblocked (invariant 2).
+3. **Otherwise: does the work need a delegated executor?** → `[routing] task → dispatch (background)`. Any write/modify MUST be delegated (Main Agent Loop). The main agent must NOT wait: dispatches are background calls, so the user stays unblocked (Main Agent Loop).
 
 **Immediately after a `task` routing line, output the orchestration declaration** (see the next subsection) — the plan you will execute. A `task` line without a following declaration is an incomplete plan.
 
 **Decomposition & parallelism (inside `task`).** A multi-item or complex request is *expected* to split — disjoint file sets and no named dependency → separate features, dispatched **in parallel**, one agent per feature. Serial needs a stated reason (a real dependency, or the same feature — its agent commits serially). **Unsure → parallel.** Anti-pattern: piling unrelated items onto one agent — it lengthens the agent's context and the user's wait; never chain unrelated features onto one agent. An awaiting-user-review gate is not a dependency — implement on the branch; the integration merge is the review point. Only split when the split actually helps independent execution or parallel progress; a single coherent task stays a single task.
 
-**Isolation for dispatched tasks.** Every dispatched write task gets its own worktree, prepared **before** the dispatch (see **Action steps** in the 5 Invariants section). If the worktree cannot be prepared, **stop the dispatch and report the problem** — never fall back to writing in the primary tree. Read-only dispatched tasks need no worktree.
+**Isolation for dispatched tasks.** Every dispatched write task gets its own worktree, prepared **before** the dispatch (see Main Agent Loop). If the worktree cannot be prepared, **stop the dispatch and report the problem** — never fall back to writing in the primary tree. Read-only dispatched tasks need no worktree.
 
 This line is the audit trail; skipping it is a protocol violation. When unsure which state applies (chat / task / resume), **ask the user** — do not guess (if the user has gone silent for ≥ 5 minutes, execute the best recoverable plan automatically).
 
@@ -108,7 +99,7 @@ A single task is output as `任务 @<branch>` — no extra wrapping. Branches ar
 
 | Property | Description |
 |---|---|
-| Layout | `.worktrees/<feature_id>/` — one git worktree per feature; the child agent's only workplace for a write task (invariant 3) |
+| Layout | `.worktrees/<feature_id>/` — one git worktree per feature; the child agent's only workplace for a write task (Main Agent Loop) |
 | Branch | `feature/<feature_id>` — one long-lived branch per feature; merge = integration, not closure; never auto-deleted |
 | feature_id | main-inferred, user-confirmed, reused across the feature's work; slug rule `^[a-z0-9][a-z0-9._-]*$` (branch + worktree name) |
 | Commit authorship | the child sets `GIT_AUTHOR_NAME=<feature_id>` (+ local email) so the branch history tells the feature's story |
@@ -173,7 +164,7 @@ Every dispatch prompt has exactly four parts, in order:
 - **Every dispatch package's first instruction to the child is:** `First action: read skills/orch-lite-executor/SKILL.md (your handbook) — the handbook is canonical`.
 </EXTREMELY-IMPORTANT>
 
-The dispatch package template defines how the main agent should organize task information. The hook does not enforce the template format or JSON structure. It only checks feature_id validity, the optional worktree's path, existence and branch, and the executor handbook pointer. Reuse remains a convention the main agent follows when composing. Routing is untouched: the routing states and the 5 invariants above stay exactly as written.
+The dispatch package template defines how the main agent should organize task information. The hook does not enforce the template format or JSON structure. It only checks feature_id validity, the optional worktree's path, existence and branch, and the executor handbook pointer. Reuse remains a convention the main agent follows when composing. Routing is untouched: the routing states and the Main Agent Loop above stay exactly as written.
 
 ---
 

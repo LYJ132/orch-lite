@@ -140,9 +140,9 @@ contracts first, the doctor probe last. It writes NOTHING: 1.3.0 has no state
 file (`.orch-lite/` is never created; the runtime bootstrap of older versions
 is deleted).
 
-1. **5 Invariants (memorize)** — the "## 5 Invariants (memorize)" section
-   extracted verbatim from SKILL.md (the behavioral iron rules, seen before
-   any routing/dispatch guidance);
+1. **Main Agent Loop (memorize)** — the "## Main Agent Loop (memorize)" section
+   extracted verbatim from SKILL.md (the action skeleton with the invariants
+   woven in, seen before any routing/dispatch guidance);
 2. **Request Routing** — the "## Request Routing" section extracted verbatim
    from SKILL.md;
 3. **Dispatch Package (MUST template)** — the "## Dispatch Package (MUST
@@ -173,7 +173,7 @@ line with exit 0 — the hook never crashes the session.
 |---|---|---|---|
 | 3.3 | SKILL.md without a "## Request Routing" section | graceful fallback line "(contract section missing in SKILL.md)" in additionalContext for that section, no crash (exit 0), Health still works | ✅ |
 | 3.4 | CLI copy predating the doctor subcommand | Health skipped silently (graceful-absence probe), the other sections intact, exit 0 | ✅ |
-| 3.5 | SKILL.md with all three contract sections (current shape) | additionalContext contains "--- 5 Invariants (memorize) (from SKILL.md) ---", "--- Request Routing (from SKILL.md) ---" and "--- Dispatch Package (MUST template) (from SKILL.md) ---", each section byte-identical to the SKILL.md text (verified programmatically: `extract_contract` output vs the slice between headings) | ✅ |
+| 3.5 | SKILL.md with all three contract sections (current shape) | additionalContext contains "--- Main Agent Loop (memorize) (from SKILL.md) ---", "--- Request Routing (from SKILL.md) ---" and "--- Dispatch Package (MUST template) (from SKILL.md) ---" in that injection order, each section byte-identical to the SKILL.md text (verified programmatically: `extract_contract` output vs the slice between headings); the Main Agent Loop segment carries NEW_TASK / DONE / STUCK / FEATURE_INTEGRATION and the woven-in invariant/mental-model content, and retired section labels are absent | ✅ |
 | 3.6 | SKILL.md without the "## Dispatch Package (MUST template)" section | fallback line for that section only, no crash, exit 0 | ✅ |
 | 3.7 | session cwd unwritable (chmod 555 dir; e.g. a root-owned 755 project) | hook exits 0; nothing is created (no state file to bootstrap); the words `Traceback`, `File "`, `PermissionError` never appear in the payload; contract sections still inject | ✅ |
 | 3.8 | same unwritable cwd, raw `doctor` call | `doctor` → `(doctor: not a repo)`, exit 0, cwd untouched | ✅ |

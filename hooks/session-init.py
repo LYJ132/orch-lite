@@ -5,7 +5,7 @@ The skill must travel as a unit, so every path here derives from this file's
 own location (`__file__`) — zero hardcoded absolute paths. On session start:
 
 1. Consume the stdin event JSON (best-effort; its content is not needed).
-2. Extract the "## 5 Invariants (memorize)", "## Request Routing" and
+2. Extract the "## Main Agent Loop (memorize)", "## Request Routing" and
    "## Dispatch Package (MUST template)" sections verbatim from SKILL.md
    (single source of truth; the hook holds no second copy of the contracts)
    and inject each as its own labeled part.
@@ -80,10 +80,10 @@ SKILL_MD = next(
 # Sections injected verbatim from SKILL.md: (heading prefix, label). Each runs
 # from its heading to the next '---' or '## ' heading. SKILL.md is the single
 # source of truth — the hook holds no second copy. Tuple order is injection
-# order: the iron rules come first so they are read before the routing and
+# order: the Main Agent Loop comes first so it is read before the routing and
 # dispatch sections. The Health section (doctor probe) renders last.
 CONTRACT_SECTIONS = (
-    ("## 5 Invariants (memorize)", "5 Invariants (memorize)"),
+    ("## Main Agent Loop (memorize)", "Main Agent Loop (memorize)"),
     ("## Request Routing (main agent's first decision)", "Request Routing"),
     ("## Dispatch Package (MUST template)", "Dispatch Package (MUST template)"),
 )
@@ -309,10 +309,11 @@ def contract_sections() -> List[Tuple[str, str]]:
 def build_context() -> str:
     """Assemble the single additionalContext payload (compact).
 
-    Attention-critical content first: the SKILL.md contract sections (iron
-    rules, routing, dispatch) open the payload, the gate notice follows, the
-    doctor Health probe comes next, and the one-line worktree gc summary closes
-    it — the observations last, because they are read-only context, not rules.
+    Attention-critical content first: the SKILL.md contract sections (Main
+    Agent Loop, routing, dispatch) open the payload, the gate notice follows,
+    the doctor Health probe comes next, and the one-line worktree gc summary
+    closes it — the observations last, because they are read-only context, not
+    rules.
     """
     parts = ["[orch-lite]"]
     for label, section in contract_sections():
