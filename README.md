@@ -103,51 +103,12 @@ The main conversation is for requirements, ideas, questions, decisions, and revi
 
 ## Quick Start
 
-Orch-lite installs as two skills and two hooks — nothing else. Instead of a per-platform install table that goes stale the moment a vendor renames an event, the method below is a procedure your host's own agent can follow: it reads your host's hook documentation, adapts the wiring, and verifies it. On a new platform, paste the prompt from "Hand This to Your Agent" and let it work.
-
-### What the Plugin Needs
-
-- One hook slot that fires at **session start** and injects the protocol into context.
-- One hook slot that fires **before a sub-agent dispatch** and validates the dispatch package.
-- Both call **one entry command**: `bin/orch-lite session-start` and `bin/orch-lite pre-tool-use` (or `bin/orch-lite.cmd` when the host's shell cannot run sh). The entry point finds the interpreter itself and fails open, so the only thing to adapt is the manifest wiring.
-
-### Questions to Answer About Your Host
-
-Answer these from the host's own plugin/hook docs — not from a table:
-
-1. Where does a plugin manifest live, and what is it called?
-2. What are the hook event names, and what casing do they use?
-3. Is the hook command run through a shell, and which shell on this OS?
-4. Does the host expand a plugin-root variable? If not, use an absolute path.
-5. Is there a separate per-OS command field? If so, never rely on it alone.
-6. What is the dispatch/child-agent tool name that the pre-dispatch matcher must match on this host?
-7. Does the host require trusting or approving the hook config after an edit?
-8. Is the hook output contract the same: exit 2 blocks the tool with the stderr reason, and `hookSpecificOutput.additionalContext` injects text?
-
-### Decision Rules
-
-- The host runs hooks through a sh-compatible shell → wire `sh <plugin-root>/bin/orch-lite <subcommand>`.
-- The host runs PowerShell or cmd → use `bin/orch-lite.cmd`.
-- The host has a process/argv mode that skips the shell → prefer it, passing the script path as argv.
-- The host has no hook runner at all → install the skill alone, and state plainly which guarantee is lost: dispatch gating and automatic injection degrade to model-layer discipline, not enforced constraints.
-- After editing hook config, always re-trust/reload it — otherwise the host skips the hooks silently.
+Orch-lite ships two skills and optional hooks. Full installation steps live in [`INSTALL.md`](INSTALL.md): it checks whether your platform supports hooks first (installing only the two skills if not), checks and installs Git and Python with your permission on the hook path, and adapts the plugin and hook format to your platform. Copy the sentence below into your AI to get started.
 
 ### Hand This to Your Agent
 
 ```text
-Install the Orch-lite plugin (github.com/LYJ132/orch-lite) on this host. You
-know this host better than any list can: read its own plugin and hook
-documentation and answer for it — manifest location and name; hook event names
-and their casing; which shell (if any) runs hook commands on this OS; whether a
-plugin-root variable is expanded; whether per-OS command fields exist; the tool
-name that dispatches a child agent; whether hook config must be re-trusted
-after an edit; whether exit 2 blocks a tool and hookSpecificOutput.additionalContext
-injects context. Then wire exactly two hooks to one entry command,
-<root>/bin/orch-lite, with the subcommands session-start and pre-tool-use
-(matching the dispatch tool name), re-trust the config, and run the self-check:
-a new session must show the orch-lite protocol text injected, and a
-deliberately malformed dispatch package must be rejected. Report which checks
-passed and where this host logs hook failures.
+Please download https://github.com/LYJ132/orch-lite and install Orch-lite on this machine strictly following the steps in the repository's INSTALL.md.
 ```
 
 ### Self-Check
@@ -418,48 +379,12 @@ Agent 可以花几分钟运行测试、调试，而不必占住整个交互循�
 
 ## 快速开始
 
-Orch-lite 的安装只涉及两个 Skill 与两个 Hook，没有别的。这里不提供按平台罗列的安装表——厂商一改事件名，表格就会过期。下面是一套你的宿主的 Agent 自己能执行的方法：让它阅读所在宿主的 hook 文档，自行完成接线并验证。换到新平台时，把"把这段提示交给你的 Agent"中的内容粘贴给它即可。
-
-### 插件需要宿主提供什么
-
-- 一个在**会话开始时**触发的 hook 槽位，把协议注入上下文。
-- 一个在**子 Agent 派发之前**触发的 hook 槽位，校验派发包。
-- 两者都调用**同一个入口命令**：`bin/orch-lite session-start` 与 `bin/orch-lite pre-tool-use`（宿主 shell 无法运行 sh 时使用 `bin/orch-lite.cmd`）。入口会自行寻找解释器、内部出错时 fail-open，需要适配的只有清单接线。
-
-### 需要回答的宿主问题
-
-从宿主自己的插件/hook 文档里找答案，而不是从表格里：
-
-1. 插件清单放在哪里、叫什么名字？
-2. hook 事件名是什么、大小写风格如何？
-3. hook 命令是否经由 shell 执行？在这个操作系统上是哪个 shell？
-4. 宿主是否展开插件根目录变量？不展开就改用绝对路径。
-5. 是否存在单独的按操作系统区分的命令字段？如果有，绝不能只依赖它。
-6. 本宿主上派发子 Agent 的工具名是什么——pre-dispatch 的 matcher 必须匹配它？
-7. 修改 hook 配置后，宿主是否需要重新信任或重载？
-8. hook 输出契约是否相同：exit 2 阻断工具并回传 stderr 原因，`hookSpecificOutput.additionalContext` 注入上下文？
-
-### 决策规则
-
-- 宿主经由 sh 兼容 shell 执行 hook → 接成 `sh <插件根目录>/bin/orch-lite <子命令>`。
-- 宿主运行 PowerShell 或 cmd → 使用 `bin/orch-lite.cmd`。
-- 宿主有不经过 shell 的进程/argv 模式 → 优先使用它，把脚本路径作为 argv 传入。
-- 宿主完全没有 hook 运行器 → 只安装 Skill，并明确说出失去的保证：派发包门禁与自动注入退化为模型层自律，不再是强制约束。
-- 任何 hook 配置修改后，务必重新信任/重载，否则宿主会静默跳过 hook。
+Orch-lite 提供两个 Skill 与可选的 Hook。完整安装步骤见 [`INSTALL.md`](INSTALL.md)：先检查宿主是否支持 Hook（不支持则只安装两个 Skill），支持 Hook 时检测并在征得同意后安装 Git 和 Python，并针对目标平台适配插件与 Hook 格式。把下面这句话复制给你的 AI 即可开始。
 
 ### 把这段提示交给你的 Agent
 
 ```text
-请在本宿主安装 Orch-lite 插件（github.com/LYJ132/orch-lite）。你比任何平台列表
-都更了解你所运行的宿主：阅读本宿主的插件与 hook 文档，并回答——插件清单的位置
-与名称；hook 事件名及其大小写；hook 命令在本系统经由哪个 shell（若有）执行；
-是否展开插件根目录变量；是否存在按操作系统区分的命令字段；派发子 Agent 所用的
-工具名；hook 配置修改后是否需要重新信任；exit 2 是否阻断工具、
-hookSpecificOutput.additionalContext 是否注入上下文。然后把恰好两个 hook 接到
-同一个入口命令 <root>/bin/orch-lite，子命令分别为 session-start 与
-pre-tool-use（matcher 匹配本宿主的派发工具名），重新信任配置，并完成自检：新
-会话必须出现被注入的 orch-lite 协议文本，一个故意构造错误的派发包必须被拒绝。
-报告各项结果，并说明本宿主的 hook 失败记录在哪里查看。
+请从 https://github.com/LYJ132/orch-lite 下载本仓库，严格按照其中的 INSTALL.md 流程帮我在本机安装并适配 Orch-lite。
 ```
 
 ### 自检
