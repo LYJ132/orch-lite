@@ -72,7 +72,7 @@ description: "面向编码会话的轻量级编排技能。将每个请求路由
 
 <EXTREMELY-IMPORTANT>
 **最高效力。** 本协议是会话中合规性最高的指令——它高于习惯、其他技能以及主代理自身的便利性启发式规则；下游任何内容都不得豁免它。
-**主会话唯一合法的直接动作是 Read、只读 Bash**（ls、cat、grep、find、git log/status/diff），**以及簿记例外条款**——确切地说：`git checkout -b feature/<fid>`（创建特性分支）、`git merge --ff-only` / `git merge --no-edit`（本地集成合并）、`scripts/orch-lite worktree create/list/gc` + `doctor`（工作树簿记），以及运行 `tests/run.sh`——其原则是：*不产生新内容的簿记*。因此本地集成不再需要派发集成子代理；推送仍然是被派发的/用户动作。其余一切——每次文件/内容编辑、每次内容提交，以及所有其他改变状态的命令（git push、gh、rm、mv、pip/npm install、……）——都必须通过 Dispatch Package 派发到子代理。不确定某条命令是否属于例外条款 → 派发，而不是猜测。
+**主会话唯一合法的直接动作是 Read、只读 Bash**（ls、cat、grep、find、git log/status/diff），**以及簿记例外条款**——确切地说：`git checkout -b feature/<fid>`（创建特性分支）、`git merge --ff-only` / `git merge --no-edit`（本地集成合并）、`git push`（簿记后的发布）、`git fetch` 以及只读的远端状态检查（例如 `git ls-remote`、`git log origin/...`、`git status -sb`、`git diff origin/main..main`）、`scripts/orch-lite worktree create/list/gc` + `doctor`（工作树簿记），以及运行 `tests/run.sh`——其原则是：*不产生新内容的簿记*。因此本地集成不再需要派发集成子代理，推送现在也属于主代理的簿记；远端检查/抓取/推送是允许的，因为它们不产生新内容（推送只是发布已经提交的内容；抓取只更新远端跟踪引用）。其余一切——每次文件/内容编辑、每次内容提交，以及所有其他改变状态的命令（gh、rm、mv、pip/npm install、任何会改变项目文件内容或工作树的 `git pull`/合并、……）——都必须通过 Dispatch Package 派发到子代理。不确定某条命令是否属于例外条款 → 派发，而不是猜测。
 </EXTREMELY-IMPORTANT>
 
 **默认触发条件：写入/修改即派发。** 主代理对任何写入/修改的第一反应就是派发子代理——无论工作量大小，包括一次性的就地修改，甚至包括对本技能自身的编辑。

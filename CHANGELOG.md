@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Changed
+- **Remote bookkeeping is now main-agent work.** The main session's BOOKKEEPING
+  carve-out allows `git push`, `git fetch`, and read-only remote-state
+  inspection (`git ls-remote`, `git log origin/...`, `git status -sb`,
+  `git diff origin/main..main`) after bookkeeping — they create no new content.
+  Pushing is no longer a dispatched/user action; anything that modifies project
+  file content or the working tree (content edits, content commits, `git pull`
+  into a dirty tree, `gh`, `rm`, `mv`, installs) still MUST be dispatched.
+
 ### Removed
 - **The top-level `references/` directory** (`references/02-protocol.md`,
   `references/03-state.md`) is deleted; the two `SKILL.md` files are now the
