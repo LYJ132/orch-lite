@@ -1613,6 +1613,11 @@ case_no_deleted_mechanism_refs() {
   # defaultPrompt's "index + worktrees" -- all the same failure family as the
   # manifest descriptions advertising three routing states.
   #
+  # Later removal swept here too: the pre-shipped host plugin manifest
+  # directories (.claude-plugin/, .codex-plugin/, .qoder-plugin/) are deleted;
+  # installs create/adapt the host manifest per INSTALL.md. Neither the
+  # directories nor references to them may return.
+  #
   # Dated history is NOT swept: DEVLOG.md, CHANGELOG.md and
   # docs/plan-1-3-0.md describe 1.3.0 in the past tense and must stay true to
   # their dates. Everything else that ships to a reader is.
@@ -1636,9 +1641,8 @@ DATED_HISTORY = {"DEVLOG.md", "CHANGELOG.md", "docs/plan-1-3-0.md"}
 ARTIFACTS = sorted(
     (
         set(glob.glob("docs/*.md"))
-        | set(glob.glob(".claude-plugin/*.json"))
         | set(glob.glob("skills/*/SKILL.md"))
-        | {"README.md", ".codex-plugin/plugin.json"}
+        | {"README.md", "INSTALL.md"}
     )
     - DATED_HISTORY
 )
@@ -1649,6 +1653,9 @@ for d in sorted(DATED_HISTORY):
 missing = [a for a in ARTIFACTS if not pathlib.Path(a).is_file()]
 if missing:
     sys.exit(f"artifact list is stale (missing): {missing}")
+for rel in (".claude-plugin", ".codex-plugin", ".qoder-plugin"):
+    if pathlib.Path(rel).exists():
+        sys.exit(f"deleted host plugin manifest directory is back: {rel}")
 
 DEAD = {
     "state file .orch-lite/index.json": r"index\.json",
@@ -1664,6 +1671,9 @@ DEAD = {
     "deleted reference 02-protocol.md": r"02-protocol",
     "deleted reference 03-state.md": r"03-state",
     "deleted references/ directory": r"references/",
+    "deleted .claude-plugin directory": r"\.claude-plugin\b",
+    "deleted .codex-plugin directory": r"\.codex-plugin\b",
+    "deleted .qoder-plugin directory": r"\.qoder-plugin\b",
 }
 
 hits = []

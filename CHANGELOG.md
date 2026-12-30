@@ -12,6 +12,14 @@
   into a dirty tree, `gh`, `rm`, `mv`, installs) still MUST be dispatched.
 
 ### Removed
+- **Pre-shipped host plugin manifests** (`.claude-plugin/`, `.codex-plugin/`,
+  `.qoder-plugin/`) are deleted. Installation now goes solely through the
+  README install prompt + `INSTALL.md`: the installing agent looks up the
+  target host's current format and creates/adapts the plugin manifest and hook
+  wiring locally. README, `INSTALL.md`, `docs/maintenance.md`,
+  `docs/codex-setup.md` and the DRIFT test were updated accordingly
+  (`hooks/hooks.json` and `bin/` remain part of the hook launcher). `doctor`
+  now reads its version from the CLI banner instead of the deleted manifests.
 - **The top-level `references/` directory** (`references/02-protocol.md`,
   `references/03-state.md`) is deleted; the two `SKILL.md` files are now the
   only runtime-injected documents, and nothing links to the directory any

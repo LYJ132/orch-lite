@@ -58,9 +58,9 @@ If either dependency is missing:
 
 Perform the adaptation yourself — do not dispatch a sub-agent:
 
-> 请查看 `<目标平台>` 当前的 hook 与插件注册格式（以该平台官方最新文档为准），据此对本仓库的插件清单和 hook 配置做相应的适配与微调，使其符合该平台的插件格式。
+> 请查看 `<目标平台>` 当前的 hook 与插件注册格式（以该平台官方最新文档为准），据此为该平台创建并适配本仓库的插件清单与 hook 配置，使其符合该平台的插件格式。
 
-Do not rely on hardcoded per-platform tables — look up the platform's live documentation, and follow the repo's global rules above (hooks point to `bin/orch-lite` / `bin/orch-lite.cmd` via the launcher, matcher matches the host's actual sub-agent dispatch tool name, back up configs and get consent before editing, complete host trust/approval if required). Report what you changed to the user.
+The repository does NOT ship host-specific plugin manifests — create the manifest and hook wiring for the target host in this step. Do not rely on hardcoded per-platform tables — look up the platform's live documentation, and follow the repo's global rules above (hooks point to `bin/orch-lite` / `bin/orch-lite.cmd` via the launcher, matcher matches the host's actual sub-agent dispatch tool name, back up configs and get consent before editing, complete host trust/approval if required). Report what you changed to the user.
 
 ---
 

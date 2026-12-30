@@ -1,6 +1,6 @@
 # Codex Desktop Setup Guide (orch-lite)
 
-This guide covers two Codex-specific steps beyond the basic plugin install:
+This guide covers two Codex-specific steps beyond the install/adaptation flow in [`INSTALL.md`](../INSTALL.md):
 
 1. **Enabling multi-agent v2** (required for orch-lite orchestration to spawn sub-agents).
 2. **Trusting the bundled hooks** (otherwise Codex marks them `untrusted` and refuses to run them).
@@ -70,15 +70,15 @@ Then remove the two lines added to the model catalog JSON and restart Codex Desk
 
 ---
 
-## 2. Trust the bundled hooks
+## 2. Trust the installed hooks
 
 ### Why hooks show as "untrusted"
 
-Codex persists hook trust decisions in `~/.codex/config.toml` under `hooks.state`, keyed by hook identity and guarded by a `trusted_hash` — a SHA-256 of the hook command it first recorded. When a plugin ships new hooks, Codex sees no matching trust record, marks them `untrusted`, and **silently refuses to execute them**. Trusting via `/hooks` (CLI) or manual config adds the trusted_hash entries.
+Codex persists hook trust decisions in `~/.codex/config.toml` under `hooks.state`, keyed by hook identity and guarded by a `trusted_hash` — a SHA-256 of the hook command it first recorded. When an install or update registers new hooks, Codex sees no matching trust record, marks them `untrusted`, and **silently refuses to execute them**. Trusting via `/hooks` (CLI) or manual config adds the trusted_hash entries.
 
 ### What you should end up with
 
-The orch-lite plugin ships two hooks that Codex discovers automatically from the plugin's `hooks/hooks.json` (no file copying is needed — only trust configuration is):
+Once the Codex plugin manifest is created/adapted per `INSTALL.md`, Codex discovers the two hooks from the plugin's `hooks/hooks.json` (no file copying is needed — only trust configuration is):
 
 | Hook | Purpose |
 |---|---|

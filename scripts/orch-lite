@@ -1307,16 +1307,13 @@ _PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _running_version() -> str:
-    """The plugin version, read from the skill's own install manifests."""
-    for rel in (".claude-plugin/plugin.json", ".codex-plugin/plugin.json"):
-        try:
-            data = json.loads((_PLUGIN_ROOT / rel).read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        version = data.get("version") if isinstance(data, dict) else None
-        if version:
-            return str(version)
-    return "unknown"
+    """The plugin version, read from this script's own banner.
+
+    Host plugin manifests are not shipped in the repo (the installing agent
+    creates/adapts them per INSTALL.md), so the CLI banner is the single
+    version source the repo still carries."""
+    m = re.search(r"Orch-lite CLI Tool \(([0-9][^)]*)\)", __doc__ or "")
+    return m.group(1) if m else "unknown"
 
 
 def _merged_feature_branches() -> List[str]:

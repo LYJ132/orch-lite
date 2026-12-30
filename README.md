@@ -116,7 +116,7 @@ Please download https://github.com/LYJ132/orch-lite and install Orch-lite on thi
 - In a **new session**, dispatch something trivial and confirm the protocol text was actually injected; then ask for a deliberately malformed dispatch package and confirm it is rejected.
 - No sign the hooks ever ran → the wiring is **inactive**: wrong event name or casing, or the config was never trusted or loaded. The host logged a hook failure → the wiring is **broken**: read the host's hook/debug log for the command's stderr and exit code — usually a shell or path problem, not the plugin's.
 
-One worked example ships in this repo: `.qoder-plugin/` shows what the two pointer files — manifest plus hook wiring — look like for one host. The repo carries manifests for more than one host; read the closest one and adapt it rather than pasting blindly.
+The repo does not pre-ship host-specific plugin manifests. `INSTALL.md` Step 3 has the installing agent read the target host's current plugin/hook format documentation and create the manifest and hook wiring locally.
 
 ---
 
@@ -392,7 +392,7 @@ Orch-lite 提供两个 Skill 与可选的 Hook。完整安装步骤见 [`INSTALL
 - 在**新会话**里派发一个简单任务，确认协议文本确实被注入；再故意派发一个格式错误的派发包，确认它被拒绝。
 - 完全看不到 hook 运行过的痕迹 → 接线**未生效**：事件名或大小写不对，或配置从未被信任/加载。宿主记录了 hook 失败 → 接线**已损坏**：去宿主的 hook/调试日志里查命令的 stderr 与退出码——通常是 shell 或路径问题，而不是插件本身。
 
-本仓库里有一份完整示例：`.qoder-plugin/` 展示了其中一个宿主的两个指针文件（清单与 hook 接线）的样子。仓库为不止一个宿主提供清单；请读出最接近的那份再适配，而不是盲目照抄。
+本仓库不预置任何宿主专属的插件清单。`INSTALL.md` 第 3 步会让安装 Agent 查阅目标宿主当前的插件与 hook 格式文档，在本地生成对应的清单与 hook 接线。
 
 ---
 

@@ -6,12 +6,11 @@
 
 ## Install
 
-Two supported installation paths (self-hosted marketplace; pick exactly one):
+Installation follows [`INSTALL.md`](../INSTALL.md): the user hands the README install prompt to their agent, which detects the target host, chooses skill-only or hook mode, and creates/adapts the host plugin manifest and hook registration locally from that host's current documentation. The repo does not pre-ship host-specific plugin manifests.
 
-1. **GitHub marketplace (recommended):** in ZCode's plugin Discover UI, press `+` and add the repository `LYJ132/orch-lite`. The marketplace manifest lives at `.claude-plugin/marketplace.json` (plugin source = repo root, skills at `./skills/`).
-2. **Local directory (development):** clone the repo and point the plugin loader at the local checkout directory (e.g. `/home/linyujian/.zcode/plugins-src/orch-lite`).
+For development, clone the repo and point a locally adapted host manifest at the checkout directory (e.g. `/home/linyujian/.zcode/plugins-src/orch-lite`), with skills at `./skills/` and hooks from `hooks/hooks.json`.
 
-**No double install.** Installing the plugin makes it the single install — a pre-existing flat copy (e.g. `~/.agents/skills/orch-lite`) must be retired and its absolute-path hook entries removed from `~/.zcode/cli/config.json` (`SessionStart` + `PreToolUse`), otherwise the same hooks and skills register twice. The plugin manifest already registers both hooks via `hooks/hooks.json` using `${CLAUDE_PLUGIN_ROOT}`.
+**No double install.** Installing the plugin makes it the single install — a pre-existing flat copy (e.g. `~/.agents/skills/orch-lite`) must be retired and its absolute-path hook entries removed from `~/.zcode/cli/config.json` (`SessionStart` + `PreToolUse`), otherwise the same hooks and skills register twice. The adapted host manifest registers both hooks via `hooks/hooks.json` using `${CLAUDE_PLUGIN_ROOT}` (or the host's equivalent plugin-root expansion).
 
 ---
 
@@ -23,7 +22,7 @@ Since 1.4.0 `hooks/hooks.json` never names an interpreter. Every entry runs
 `gc` → `scripts/orch-lite worktree gc`) and
 the launcher resolves everything at run time. `bin/orch-lite.cmd` is the
 same contract for hosts whose hook shell is cmd.exe (declared in the
-manifest's per-platform field; hosts that ignore that field simply keep
+host manifest's per-platform field; hosts that ignore that field simply keep
 using the sh twin — the launcher design does not depend on either).
 
 **Why a launcher beats naming an interpreter.** A bare `python3 …` command
@@ -64,7 +63,7 @@ into an error the user would dismiss as hook noise.
 **LF and the exec bit (pinned in `.gitattributes`).** `bin/orch-lite` must
 stay LF-only and mode 100755. A CR byte inside the sh file breaks POSIX shell
 parsing mid-line (the same class of failure as the CRLF shebang that has
-burned this project before), and since the manifest invokes the launcher
+burned this project before), and since `hooks/hooks.json` invokes the launcher
 with `sh <path>`, the exec bit is belt-and-braces for direct/scripted use —
 but check it after any sync because copy tools have silently stripped it.
 `bin/orch-lite.cmd` has the opposite constraint: cmd.exe misparses LF-only
@@ -75,7 +74,7 @@ answer these questions about the host's hook contract instead, and the
 plugin's shape follows:
 1. *Which shell executes a hook command line?* If it is a POSIX sh: nothing
    to do, the launcher works. If it is cmd/PowerShell: verify the `.cmd`/twin
-   entry is what runs (rename-free via the manifest's Windows field), and
+   entry is what runs (rename-free via the host manifest's Windows field), and
    test every subcommand plus the fail-open branch there.
 2. *Does the host expand the plugin-root variable in command strings?* If
    yes, keep using it. If no, ship an absolute path to `bin/orch-lite` in
@@ -91,7 +90,7 @@ plugin's shape follows:
    stderr deny). If a host requires JSON on stdout, add a thin adapter in
    the launcher layer ONLY — never teach the `.py` files about a host.
 5. *Does the host honor timeouts and per-platform command fields?* The
-   manifest declares 15 s per entry; a host that ignores them is safe (both
+   `hooks/hooks.json` entries declare 15 s each; a host that ignores them is safe (both
    hooks finish in well under a second) and a host that ignores
    platform-specific fields is equally safe because the primary command is
    host-neutral by design.
@@ -179,6 +178,6 @@ Process documents (changelog, open questions, design decisions) live **outside t
 
 1. **Copy/sync preserves exec bits and LF.** A `-rw-r--r--` script or a CRLF shebang (`env: 'python3\r'`) kills every hook with no visible error. Self-check after any sync: `ls -l hooks/ scripts/ bin/orch-lite` (all must show `x`) and `grep -r $'\r' hooks/ scripts/ bin/orch-lite` (must be empty).
 2. **`~/.zcode/cli/config.json` hook paths are absolute** — renaming the skill directory requires updating them.
-3. **Marketplace installers strip exec bits (observed 2026-09-13: cache 644 vs source 755)** — this is one of the reasons the manifest invokes the launcher through `sh <path>` (an interpreter argument, not a bare executable path) instead of pointing at the `.py` files: the entry point must survive a stripped bit. Never register a `.py` directly and never name an interpreter in a hook command (see "Hook entry points" above). Postmortem: v1.0.1 shipped bash-wrapped python and failed at import-time docstring (user report 2026-09-13).
+3. **Marketplace installers strip exec bits (observed 2026-09-13: cache 644 vs source 755)** — this is one of the reasons `hooks/hooks.json` invokes the launcher through `sh <path>` (an interpreter argument, not a bare executable path) instead of pointing at the `.py` files: the entry point must survive a stripped bit. Never register a `.py` directly and never name an interpreter in a hook command (see "Hook entry points" above). Postmortem: v1.0.1 shipped bash-wrapped python and failed at import-time docstring (user report 2026-09-13).
 4. **The plugin install is the only install.** The flat copies (`~/.agents/skills/orch-lite/`, retired 2026-09-13 via tar snapshot `~/.agents/skills/orch-lite-flat-backup-20260913.tar.gz` + `mv` — the retired copy now lives at `~/.zcode/retired/orch-lite-flat-retired`, moved out of the skill-discovery roots on 2026-09-13 because discovery was still listing it as a skill) and `~/.zcode/skills/orch-lite/` are no longer live targets — the plugin (repo checkout / marketplace cache) is the single source of truth; edit here and reinstall/refresh the plugin to propagate. **Dual layout (Phase 1):** `SKILL.md` may sit at the repo root (flat install) or at `skills/orch-lite/SKILL.md` (plugin layout); the repo itself is plugin layout since Phase 1, and session-init resolves both candidates. **Skills layout (v1.0.7):** `skills/` holds TWO skills — `orch-lite/` (main-agent routing protocol) and `orch-lite-executor/` (the dispatched child executor's handbook: standard flow, commit discipline, reporting format; the executor skill is a sibling dir, never referenced by session-init's CONTRACT_SECTIONS).
 5. **Hooks are snapshotted at session start** — config/permission fixes only take effect in a NEW session; already-open sessions keep running the old (possibly dead) snapshot.
