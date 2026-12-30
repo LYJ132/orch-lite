@@ -1613,10 +1613,11 @@ case_no_deleted_mechanism_refs() {
   # defaultPrompt's "index + worktrees" -- all the same failure family as the
   # manifest descriptions advertising three routing states.
   #
-  # Later removal swept here too: the pre-shipped host plugin manifest
-  # directories (.claude-plugin/, .codex-plugin/, .qoder-plugin/) are deleted;
-  # installs create/adapt the host manifest per INSTALL.md. Neither the
-  # directories nor references to them may return.
+  # Later removal swept here too: the non-Claude host plugin manifest
+  # directories (.codex-plugin/, .qoder-plugin/) are deleted; installs
+  # create/adapt those host manifests per INSTALL.md. Neither directory nor
+  # references to them may return. The .claude-plugin/ marketplace/plugin
+  # manifest ships for ZCode/Claude-style discovery and must stay present.
   #
   # Dated history is NOT swept: DEVLOG.md, CHANGELOG.md and
   # docs/plan-1-3-0.md describe 1.3.0 in the past tense and must stay true to
@@ -1641,6 +1642,7 @@ DATED_HISTORY = {"DEVLOG.md", "CHANGELOG.md", "docs/plan-1-3-0.md"}
 ARTIFACTS = sorted(
     (
         set(glob.glob("docs/*.md"))
+        | set(glob.glob(".claude-plugin/*.json"))
         | set(glob.glob("skills/*/SKILL.md"))
         | {"README.md", "INSTALL.md"}
     )
@@ -1653,7 +1655,10 @@ for d in sorted(DATED_HISTORY):
 missing = [a for a in ARTIFACTS if not pathlib.Path(a).is_file()]
 if missing:
     sys.exit(f"artifact list is stale (missing): {missing}")
-for rel in (".claude-plugin", ".codex-plugin", ".qoder-plugin"):
+for rel in (".claude-plugin/marketplace.json", ".claude-plugin/plugin.json"):
+    if not pathlib.Path(rel).is_file():
+        sys.exit(f"shipped .claude-plugin manifest is missing: {rel}")
+for rel in (".codex-plugin", ".qoder-plugin"):
     if pathlib.Path(rel).exists():
         sys.exit(f"deleted host plugin manifest directory is back: {rel}")
 
@@ -1671,7 +1676,6 @@ DEAD = {
     "deleted reference 02-protocol.md": r"02-protocol",
     "deleted reference 03-state.md": r"03-state",
     "deleted references/ directory": r"references/",
-    "deleted .claude-plugin directory": r"\.claude-plugin\b",
     "deleted .codex-plugin directory": r"\.codex-plugin\b",
     "deleted .qoder-plugin directory": r"\.qoder-plugin\b",
 }

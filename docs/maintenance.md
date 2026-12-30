@@ -6,11 +6,14 @@
 
 ## Install
 
-Installation follows [`INSTALL.md`](../INSTALL.md): the user hands the README install prompt to their agent, which detects the target host, chooses skill-only or hook mode, and creates/adapts the host plugin manifest and hook registration locally from that host's current documentation. The repo does not pre-ship host-specific plugin manifests.
+Installation follows [`INSTALL.md`](../INSTALL.md): the user hands the README install prompt to their agent, which detects the target host, chooses skill-only or hook mode, and adapts or creates the host plugin manifest and hook registration locally from that host's current documentation. The repo ships `.claude-plugin/marketplace.json` + `.claude-plugin/plugin.json` for ZCode/Claude-style marketplace discovery; other hosts (Codex, Qoder, etc.) are adapted/created locally per `INSTALL.md`.
 
-For development, clone the repo and point a locally adapted host manifest at the checkout directory (e.g. `/home/linyujian/.zcode/plugins-src/orch-lite`), with skills at `./skills/` and hooks from `hooks/hooks.json`.
+Two supported installation paths (self-hosted marketplace; pick exactly one):
 
-**No double install.** Installing the plugin makes it the single install — a pre-existing flat copy (e.g. `~/.agents/skills/orch-lite`) must be retired and its absolute-path hook entries removed from `~/.zcode/cli/config.json` (`SessionStart` + `PreToolUse`), otherwise the same hooks and skills register twice. The adapted host manifest registers both hooks via `hooks/hooks.json` using `${CLAUDE_PLUGIN_ROOT}` (or the host's equivalent plugin-root expansion).
+1. **GitHub marketplace (recommended):** in ZCode's plugin Discover UI, press `+` and add the repository `LYJ132/orch-lite`. The marketplace manifest lives at `.claude-plugin/marketplace.json` (plugin source = repo root, skills at `./skills/`).
+2. **Local directory (development):** clone the repo and point the plugin loader at the local checkout directory (e.g. `/home/linyujian/.zcode/plugins-src/orch-lite`).
+
+**No double install.** Installing the plugin makes it the single install — a pre-existing flat copy (e.g. `~/.agents/skills/orch-lite`) must be retired and its absolute-path hook entries removed from `~/.zcode/cli/config.json` (`SessionStart` + `PreToolUse`), otherwise the same hooks and skills register twice. The `.claude-plugin/plugin.json` manifest already registers both hooks via `hooks/hooks.json` using `${CLAUDE_PLUGIN_ROOT}` (other hosts use the adapted manifest's equivalent plugin-root expansion).
 
 ---
 

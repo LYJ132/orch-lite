@@ -78,7 +78,7 @@ Codex persists hook trust decisions in `~/.codex/config.toml` under `hooks.state
 
 ### What you should end up with
 
-Once the Codex plugin manifest is created/adapted per `INSTALL.md`, Codex discovers the two hooks from the plugin's `hooks/hooks.json` (no file copying is needed — only trust configuration is):
+The repo ships only the `.claude-plugin/` manifest; the Codex plugin manifest is created/adapted per `INSTALL.md`. Once that is in place, Codex discovers the two hooks from the plugin's `hooks/hooks.json` (no file copying is needed — only trust configuration is):
 
 | Hook | Purpose |
 |---|---|

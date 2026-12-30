@@ -60,7 +60,7 @@ Perform the adaptation yourself — do not dispatch a sub-agent:
 
 > 请查看 `<目标平台>` 当前的 hook 与插件注册格式（以该平台官方最新文档为准），据此为该平台创建并适配本仓库的插件清单与 hook 配置，使其符合该平台的插件格式。
 
-The repository does NOT ship host-specific plugin manifests — create the manifest and hook wiring for the target host in this step. Do not rely on hardcoded per-platform tables — look up the platform's live documentation, and follow the repo's global rules above (hooks point to `bin/orch-lite` / `bin/orch-lite.cmd` via the launcher, matcher matches the host's actual sub-agent dispatch tool name, back up configs and get consent before editing, complete host trust/approval if required). Report what you changed to the user.
+The repository ships only the `.claude-plugin/` marketplace/plugin manifest (for ZCode/Claude-style plugin discovery); other hosts are not pre-shipped — create/adapt the manifest and hook wiring for the target host in this step. Do not rely on hardcoded per-platform tables — look up the platform's live documentation, and follow the repo's global rules above (hooks point to `bin/orch-lite` / `bin/orch-lite.cmd` via the launcher, matcher matches the host's actual sub-agent dispatch tool name, back up configs and get consent before editing, complete host trust/approval if required). Report what you changed to the user.
 
 ---
 
