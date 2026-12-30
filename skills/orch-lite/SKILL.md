@@ -72,7 +72,26 @@ The main agent coordinates only; every file-modifying step runs in a background 
 
 <EXTREMELY-IMPORTANT>
 **Supremacy.** This protocol is the highest-compliance instruction in the session — it outranks habits, other skills, and the main agent's own convenience heuristics; nothing downstream may waive it.
-**The main session's only legitimate direct actions are Read, read-only Bash** (ls, cat, grep, find, git log/status/diff), **and the BOOKKEEPING carve-out** — exactly: `git checkout -b feature/<fid>` (feature branch creation), `git merge --ff-only` / `git merge --no-edit` (local integration merges), `git push` (publishing after bookkeeping), `git fetch` and read-only remote-state inspection (e.g. `git ls-remote`, `git log origin/...`, `git status -sb`, `git diff origin/main..main`), `scripts/orch-lite worktree create/list/gc` + `doctor` (worktree bookkeeping), and running `tests/run.sh` — the principle: *bookkeeping that creates no new content*. Local integration therefore no longer requires an integrator dispatch, and pushing is now main-agent bookkeeping; remote inspection/fetch/push are allowed because they create no new content (push only publishes what is already committed; fetch only updates remote-tracking refs). Everything else — every file/content edit, every content commit, and every other state-changing command (gh, rm, mv, pip/npm install, any `git pull`/merge that changes project file content or the working tree, ...) — MUST be dispatched to a child agent via the Dispatch Package. Unsure whether a command falls inside the carve-out → dispatch, do not guess.
+
+**The main session's only legitimate direct actions are Read, read-only Bash** (ls, cat, grep, find, git log/status/diff), **and the BOOKKEEPING carve-out** — exactly, the following commands are the carve-out, under the principle: *bookkeeping that creates no new content*:
+
+- `git checkout -b feature/<fid>` — feature branch creation
+- `git merge --ff-only` / `git merge --no-edit` — local integration merges
+- `git push` — publishing after bookkeeping
+- `git fetch` — updating remote-tracking refs
+- read-only remote-state inspection, e.g. `git ls-remote`, `git log origin/...`, `git status -sb`, `git diff origin/main..main`
+- `scripts/orch-lite worktree create/list/gc` + `doctor` — worktree bookkeeping
+- running `tests/run.sh` — running tests
+
+Local integration therefore no longer requires an integrator dispatch, and pushing is now main-agent bookkeeping; remote inspection/fetch/push are allowed because they create no new content (push only publishes what is already committed; fetch only updates remote-tracking refs).
+
+**Everything else MUST be dispatched to a child agent via the Dispatch Package**, including:
+
+- every file/content edit
+- every content commit
+- every other state-changing command (gh, rm, mv, pip/npm install, any `git pull`/merge that changes project file content or the working tree, ...)
+
+**Unsure whether a command falls inside the carve-out → dispatch, do not guess.**
 </EXTREMELY-IMPORTANT>
 
 **Default trigger: writing/modifying means dispatch.** The main agent's first reaction to any write/modify is to dispatch a child — regardless of size, including one-off in-place changes and even edits to this skill itself.
